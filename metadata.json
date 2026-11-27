@@ -1,6 +1,6 @@
 {
   "name": "SuperStudios",
-  "description": "SuperStudios — Independent game studio crafting high-reflex arcade and tactical web games.",
+  "description": "Play Shootout, Super Doom, Starlight Drift, and community worlds, or build your own Tycoon, Horror, Simulation, and Roleplay games in SuperStudios.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

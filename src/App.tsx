@@ -5,14 +5,19 @@ import {
   Heart,
   Home,
   LogIn,
+  LogOut,
+  MessageSquare,
   Plus,
   Search,
+  ShieldCheck,
   Sparkles,
+  Store,
   Ticket,
   User,
   UserPlus,
   X,
 } from 'lucide-react';
+import {AdminPanelModal} from './components/AdminPanelModal';
 import {AuthModal, type AuthAccountPayload} from './components/AuthModal';
 import {AvatarPortrait} from './components/AvatarPortrait';
 import {AvatarShopModal} from './components/AvatarShopModal';
@@ -20,18 +25,26 @@ import {CodesModal} from './components/CodesModal';
 import {CreateExperienceModal} from './components/CreateExperienceModal';
 import {CustomExperiencePlayer} from './components/CustomExperiencePlayer';
 import {FriendsModal} from './components/FriendsModal';
+import {GameChatPanel} from './components/GameChatPanel';
 import {GameCoverArt} from './components/GameCoverArt';
 import {GameDetailModal} from './components/GameDetailModal';
 import {OwnerTag} from './components/OwnerTag';
+import {PassBadges} from './components/PassBadges';
+import {PlayerTags} from './components/PlayerTags';
 import {ProfileModal} from './components/ProfileModal';
+import {SuperbsShopModal} from './components/SuperbsShopModal';
 import {SuperStudiosLogo} from './components/SuperStudiosLogo';
 import {STUDIO_GAMES, type GameCategory, type StudioGame} from './data/games';
 import {
+  AVATAR_CATALOG,
   DEFAULT_PROFILE,
+  isOwnerOnlyAvatarId,
   loadProfile,
+  OWNER_AVATAR_IDS,
   PROFILE_STORAGE_KEY,
   type AvatarItem,
   type DirectoryUser,
+  type GamePassItem,
   type PlayerProfile,
 } from './data/playerProfile';
 
@@ -40,6 +53,29 @@ const CUSTOM_GAMES_KEY = 'superstudios_custom_experiences_v1';
 
 function hydrateProfileFromAccount(account: AuthAccountPayload): PlayerProfile {
   const p = account.progress;
+  const baseUnlocked =
+    Array.isArray(p.unlockedAvatarIds) && p.unlockedAvatarIds.length > 0
+      ? p.unlockedAvatarIds.filter((id) => account.role === 'owner' || !isOwnerOnlyAvatarId(id))
+      : [...DEFAULT_PROFILE.unlockedAvatarIds];
+  if (account.role === 'owner') {
+    for (const ownerAvatarId of OWNER_AVATAR_IDS) {
+      if (!baseUnlocked.includes(ownerAvatarId)) {
+        baseUnlocked.push(ownerAvatarId);
+      }
+    }
+  }
+  const equipped =
+    account.role !== 'owner' && isOwnerOnlyAvatarId(p.equippedAvatarId)
+      ? DEFAULT_PROFILE.equippedAvatarId
+      : p.equippedAvatarId || DEFAULT_PROFILE.equippedAvatarId;
+
+  const hydratedTags = Array.isArray(p.tags)
+    ? p.tags.filter((t): t is string => typeof t === 'string')
+    : [];
+  if (account.role === 'owner' && !hydratedTags.includes('verified')) {
+    hydratedTags.unshift('verified');
+  }
+
   return {
     id: account.id,
     username: account.username,
@@ -47,11 +83,10 @@ function hydrateProfileFromAccount(account: AuthAccountPayload): PlayerProfile {
     role: account.role,
     bio: typeof p.bio === 'string' ? p.bio : DEFAULT_PROFILE.bio,
     superbs: typeof p.superbs === 'number' ? p.superbs : DEFAULT_PROFILE.superbs,
-    equippedAvatarId: p.equippedAvatarId || DEFAULT_PROFILE.equippedAvatarId,
-    unlockedAvatarIds:
-      Array.isArray(p.unlockedAvatarIds) && p.unlockedAvatarIds.length > 0
-        ? p.unlockedAvatarIds
-        : DEFAULT_PROFILE.unlockedAvatarIds,
+    equippedAvatarId: equipped,
+    unlockedAvatarIds: baseUnlocked,
+    ownedPasses: Array.isArray(p.ownedPasses) ? p.ownedPasses : [],
+    tags: hydratedTags,
     favoriteGameIds: Array.isArray(p.favoriteGameIds)
       ? p.favoriteGameIds
       : DEFAULT_PROFILE.favoriteGameIds,
@@ -89,24 +124,43 @@ export default function App() {
 
   const [communityGames, setCommunityGames] = useState<StudioGame[]>([]);
   const [profile, setProfile] = useState<PlayerProfile>(() => loadProfile());
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [profileSaveError, setProfileSaveError] = useState('');
 
   const profileRef = useRef(profile);
   profileRef.current = profile;
 
-  const authTokenRef = useRef(authToken);
+  const isLoggedInRef = useRef(isLoggedIn);
+  isLoggedInRef.current = isLoggedIn;
+
+  const authTokenRef = useRef<string | null>(authToken);
   authTokenRef.current = authToken;
+
+  const buildAuthHeaders = useCallback((withJson = true): Record<string, string> => {
+    const headers: Record<string, string> = {'X-Requested-With': 'SuperStudios'};
+    if (withJson) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (authTokenRef.current) {
+      headers.Authorization = `Bearer ${authTokenRef.current}`;
+    }
+    return headers;
+  }, []);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedGenre, setSelectedGenre] = useState<GameCategory>('All');
   const [activeGame, setActiveGame] = useState<StudioGame | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [avatarShopOpen, setAvatarShopOpen] = useState(false);
+  const [superbsShopOpen, setSuperbsShopOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [friendsOpen, setFriendsOpen] = useState(false);
   const [codesOpen, setCodesOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(true);
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const [playingGame, setPlayingGame] = useState<StudioGame | null>(null);
 
   const fetchCommunityGames = useCallback(async () => {
@@ -122,48 +176,120 @@ export default function App() {
     }
   }, []);
 
+  // Automatically restore active login session across reloads until user clicks Log Out
   useEffect(() => {
     fetchCommunityGames();
+    let active = true;
+    fetch('/api/account/me', {
+      credentials: 'include',
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: {token?: string; account?: AuthAccountPayload} | null) => {
+        if (active && data?.account) {
+          setIsLoggedIn(true);
+          if (data.token) setAuthToken(data.token);
+          setProfile(hydrateProfileFromAccount(data.account));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, [fetchCommunityGames]);
 
   useEffect(() => {
-    if (authToken) return;
+    if (isLoggedIn) return;
     try {
       localStorage.setItem(CUSTOM_GAMES_KEY, JSON.stringify(localCreatedGames));
     } catch {
       // Ignore storage errors
     }
-  }, [authToken, localCreatedGames]);
+  }, [isLoggedIn, localCreatedGames]);
 
   useEffect(() => {
-    if (authToken) return;
+    if (isLoggedIn) return;
     try {
       localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify({...profile, role: 'player'}));
     } catch {
       // Ignore storage errors
     }
-  }, [authToken, profile]);
+  }, [isLoggedIn, profile]);
 
   useEffect(() => {
     if (!playingGame) return;
     const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
       if (e.key === 'Escape') setPlayingGame(null);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [playingGame]);
 
+  // Listen for live owner Admin Panel gifts even when sitting on the home screen
+  useEffect(() => {
+    if (!isLoggedIn || playingGame) return;
+    let disposed = false;
+    let ws: WebSocket | null = null;
+    try {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${protocol}//${window.location.host}/ws/chat`);
+      ws.onopen = () => {
+        if (!disposed && authTokenRef.current) {
+          ws?.send(JSON.stringify({type: 'chat:auth', token: authTokenRef.current}));
+        }
+      };
+      ws.onmessage = (event) => {
+        if (disposed) return;
+        try {
+          const data = JSON.parse(String(event.data)) as {
+            type?: string;
+            account?: AuthAccountPayload;
+          };
+          if (data.type === 'account:updated' && data.account) {
+            setProfile(hydrateProfileFromAccount(data.account));
+          }
+        } catch {
+          // Ignore malformed packets
+        }
+      };
+    } catch {
+      // Ignore connection errors when offline
+    }
+    return () => {
+      disposed = true;
+      ws?.close();
+    };
+  }, [authToken, isLoggedIn, playingGame]);
+
+  useEffect(() => {
+    if (!logoutConfirmOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopImmediatePropagation();
+        setLogoutConfirmOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [logoutConfirmOpen]);
+
   const syncProgressToServer = useCallback(
     async (nextProfile: PlayerProfile, nextUsername?: string): Promise<boolean> => {
-      const token = authTokenRef.current;
-      if (!token) return true;
+      if (!isLoggedInRef.current) return true;
       try {
         const res = await fetch('/api/account/progress', {
           method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
+          credentials: 'include',
+          headers: buildAuthHeaders(true),
           body: JSON.stringify({
             username: nextUsername,
             progress: {
@@ -183,8 +309,8 @@ export default function App() {
         });
 
         if (res.status === 401) {
-          setAuthToken(null);
-          setProfileSaveError('Session expired. Please log in again.');
+          setIsLoggedIn(false);
+          setProfileSaveError('Please log in to continue saving to your account.');
           return false;
         }
 
@@ -208,11 +334,12 @@ export default function App() {
   );
 
   const games = useMemo(() => {
-    const ownCreated = authToken
+    const ownCreated = isLoggedIn
       ? profile.createdGames.map((g) => ({
           ...g,
           creatorName: g.creatorName || profile.username,
           creatorRole: g.creatorRole || profile.role,
+          creatorTags: g.creatorTags || profile.tags,
         }))
       : localCreatedGames;
 
@@ -225,7 +352,15 @@ export default function App() {
       deduped.push(item);
     }
     return deduped;
-  }, [authToken, communityGames, localCreatedGames, profile.createdGames, profile.role, profile.username]);
+  }, [
+    isLoggedIn,
+    communityGames,
+    localCreatedGames,
+    profile.createdGames,
+    profile.role,
+    profile.tags,
+    profile.username,
+  ]);
 
   const filteredGames = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -242,8 +377,9 @@ export default function App() {
   }, [games, searchQuery, selectedGenre]);
 
   const handleAuthSuccess = useCallback(
-    (token: string, account: AuthAccountPayload) => {
-      setAuthToken(token);
+    (account: AuthAccountPayload, token?: string) => {
+      setIsLoggedIn(true);
+      if (token) setAuthToken(token);
       setProfileSaveError('');
       setProfile(hydrateProfileFromAccount(account));
       fetchCommunityGames();
@@ -251,22 +387,34 @@ export default function App() {
     [fetchCommunityGames]
   );
 
-  const handleLogout = useCallback(() => {
+  const handleLogout = useCallback(async () => {
+    setLogoutConfirmOpen(false);
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(false),
+      });
+    } catch {
+      // Clear local session state even if network fails
+    }
+    setIsLoggedIn(false);
     setAuthToken(null);
     setProfileSaveError('');
     setProfile(loadProfile());
     setProfileOpen(false);
-  }, []);
+  }, [buildAuthHeaders]);
 
   const handleCreateExperience = useCallback(
     (newGame: StudioGame, launchImmediately: boolean) => {
       const stampedGame: StudioGame = {
         ...newGame,
         creatorName: profileRef.current.username,
-        creatorRole: authTokenRef.current ? profileRef.current.role : 'player',
+        creatorRole: isLoggedInRef.current ? profileRef.current.role : 'player',
+        creatorTags: isLoggedInRef.current ? profileRef.current.tags : [],
       };
 
-      if (authTokenRef.current) {
+      if (isLoggedInRef.current) {
         const nextProfile: PlayerProfile = {
           ...profileRef.current,
           createdGames: [stampedGame, ...profileRef.current.createdGames],
@@ -295,17 +443,18 @@ export default function App() {
         ...current,
         ...patch,
         role: current.role,
+        tags: current.tags,
       };
       const usernameChanged =
         typeof patch.username === 'string' && patch.username !== current.username;
 
-      if (authTokenRef.current && usernameChanged) {
+      if (isLoggedInRef.current && usernameChanged) {
         const ok = await syncProgressToServer(nextProfile, patch.username);
         return ok;
       }
 
       setProfile(nextProfile);
-      if (authTokenRef.current) {
+      if (isLoggedInRef.current) {
         return syncProgressToServer(nextProfile);
       }
       return true;
@@ -320,7 +469,7 @@ export default function App() {
         superbs: profileRef.current.superbs + amount,
       };
       setProfile(nextProfile);
-      if (authTokenRef.current) {
+      if (isLoggedInRef.current) {
         void syncProgressToServer(nextProfile);
       }
     },
@@ -336,7 +485,7 @@ export default function App() {
         shootoutEquippedWeapon: equipped,
       };
       setProfile(nextProfile);
-      if (authTokenRef.current) {
+      if (isLoggedInRef.current) {
         void syncProgressToServer(nextProfile);
       }
     },
@@ -346,9 +495,13 @@ export default function App() {
   const handleUnlockAndEquipAvatar = useCallback(
     (avatar: AvatarItem) => {
       const prev = profileRef.current;
+      if (avatar.ownerOnly && prev.role !== 'owner') return;
       let nextProfile: PlayerProfile;
-      if (prev.unlockedAvatarIds.includes(avatar.id)) {
-        nextProfile = {...prev, equippedAvatarId: avatar.id};
+      if (prev.unlockedAvatarIds.includes(avatar.id) || (avatar.ownerOnly && prev.role === 'owner')) {
+        const nextUnlocked = prev.unlockedAvatarIds.includes(avatar.id)
+          ? prev.unlockedAvatarIds
+          : [...prev.unlockedAvatarIds, avatar.id];
+        nextProfile = {...prev, unlockedAvatarIds: nextUnlocked, equippedAvatarId: avatar.id};
       } else if (prev.superbs < avatar.price) {
         return;
       } else {
@@ -360,7 +513,7 @@ export default function App() {
         };
       }
       setProfile(nextProfile);
-      if (authTokenRef.current) {
+      if (isLoggedInRef.current) {
         void syncProgressToServer(nextProfile);
       }
     },
@@ -369,12 +522,14 @@ export default function App() {
 
   const handleEquipAvatar = useCallback(
     (avatarId: string) => {
+      const target = AVATAR_CATALOG.find((a) => a.id === avatarId);
+      if (target?.ownerOnly && profileRef.current.role !== 'owner') return;
       const nextProfile: PlayerProfile = {
         ...profileRef.current,
         equippedAvatarId: avatarId,
       };
       setProfile(nextProfile);
-      if (authTokenRef.current) {
+      if (isLoggedInRef.current) {
         void syncProgressToServer(nextProfile);
       }
     },
@@ -391,11 +546,57 @@ export default function App() {
         redeemedCodes: [...prev.redeemedCodes, codeKey],
       };
       setProfile(nextProfile);
-      if (authTokenRef.current) {
+      if (isLoggedInRef.current) {
         void syncProgressToServer(nextProfile);
       }
     },
     [syncProgressToServer]
+  );
+
+  const handleBuyGamePass = useCallback(
+    async (pass: GamePassItem): Promise<{ok: boolean; error?: string}> => {
+      const prev = profileRef.current;
+      if (prev.ownedPasses.includes(pass.id)) {
+        return {ok: false, error: 'You already own this permanent Game Pass.'};
+      }
+      if (prev.superbs < pass.price) {
+        return {
+          ok: false,
+          error: `You need ${pass.price.toLocaleString()} Superbs for ${pass.name}.`,
+        };
+      }
+
+      if (!isLoggedInRef.current) {
+        setProfile({
+          ...prev,
+          superbs: prev.superbs - pass.price,
+          ownedPasses: [...prev.ownedPasses, pass.id],
+        });
+        return {ok: true};
+      }
+
+      try {
+        const res = await fetch('/api/shop/purchase-pass', {
+          method: 'POST',
+          credentials: 'include',
+          headers: buildAuthHeaders(true),
+          body: JSON.stringify({passId: pass.id}),
+        });
+        const data = (await res.json()) as {error?: string; account?: AuthAccountPayload};
+        if (res.status === 401) {
+          setIsLoggedIn(false);
+          return {ok: false, error: 'Please log in to complete this purchase.'};
+        }
+        if (!res.ok || !data.account) {
+          return {ok: false, error: data.error || 'Could not purchase Game Pass.'};
+        }
+        setProfile(hydrateProfileFromAccount(data.account));
+        return {ok: true};
+      } catch {
+        return {ok: false, error: 'Network error while purchasing Game Pass.'};
+      }
+    },
+    []
   );
 
   const handleSendFriendRequest = useCallback(
@@ -408,30 +609,27 @@ export default function App() {
           friends: [user, ...prev.friends],
         };
         setProfile(nextProfile);
-        if (authTokenRef.current) {
+        if (isLoggedInRef.current) {
           await syncProgressToServer(nextProfile);
         }
         return {ok: true};
       }
 
-      const token = authTokenRef.current;
-      if (!token) {
+      if (!isLoggedInRef.current) {
         return {ok: false, error: 'Please log in to send friend requests to registered players.'};
       }
 
       try {
         const res = await fetch('/api/friends/request', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
+          credentials: 'include',
+          headers: buildAuthHeaders(true),
           body: JSON.stringify({targetUserId: user.id}),
         });
         const data = (await res.json()) as {error?: string; account?: AuthAccountPayload};
         if (res.status === 401) {
-          setAuthToken(null);
-          return {ok: false, error: 'Session expired. Please log in again.'};
+          setIsLoggedIn(false);
+          return {ok: false, error: 'Please log in to send friend requests.'};
         }
         if (!res.ok) {
           return {ok: false, error: data.error || 'Could not send friend request.'};
@@ -449,19 +647,16 @@ export default function App() {
 
   const handleRespondFriendRequest = useCallback(
     async (requesterId: string, action: 'accept' | 'decline') => {
-      const token = authTokenRef.current;
-      if (!token) return;
+      if (!isLoggedInRef.current) return;
       try {
         const res = await fetch('/api/friends/respond', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
+          credentials: 'include',
+          headers: buildAuthHeaders(true),
           body: JSON.stringify({requesterId, action}),
         });
         if (res.status === 401) {
-          setAuthToken(null);
+          setIsLoggedIn(false);
           return;
         }
         const data = (await res.json()) as {account?: AuthAccountPayload};
@@ -476,19 +671,16 @@ export default function App() {
   );
 
   const handleCancelFriendRequest = useCallback(async (targetUserId: string) => {
-    const token = authTokenRef.current;
-    if (!token) return;
+    if (!isLoggedInRef.current) return;
     try {
       const res = await fetch('/api/friends/cancel', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
         body: JSON.stringify({targetUserId}),
       });
       if (res.status === 401) {
-        setAuthToken(null);
+        setIsLoggedIn(false);
         return;
       }
       const data = (await res.json()) as {account?: AuthAccountPayload};
@@ -502,14 +694,13 @@ export default function App() {
 
   const handleRemoveFriend = useCallback(
     async (friendId: string) => {
-      const token = authTokenRef.current;
-      if (!token || friendId.startsWith('usr-')) {
+      if (!isLoggedInRef.current || friendId.startsWith('usr-')) {
         const nextProfile: PlayerProfile = {
           ...profileRef.current,
           friends: profileRef.current.friends.filter((f) => f.id !== friendId),
         };
         setProfile(nextProfile);
-        if (token) {
+        if (isLoggedInRef.current) {
           await syncProgressToServer(nextProfile);
         }
         return;
@@ -518,12 +709,11 @@ export default function App() {
       try {
         const res = await fetch(`/api/friends/${encodeURIComponent(friendId)}`, {
           method: 'DELETE',
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
+          credentials: 'include',
+          headers: buildAuthHeaders(false),
         });
         if (res.status === 401) {
-          setAuthToken(null);
+          setIsLoggedIn(false);
           return;
         }
         const data = (await res.json()) as {account?: AuthAccountPayload};
@@ -606,6 +796,16 @@ export default function App() {
 
             <button
               type="button"
+              aria-label="Superbs Shop"
+              onClick={() => setSuperbsShopOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:border-amber-400 text-sm font-medium text-amber-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Store className="w-4 h-4 text-amber-300" aria-hidden="true" />
+              <span className="hidden md:inline">Superbs Shop</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setCodesOpen(true)}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-800 bg-[#0d1224] hover:border-slate-600 text-sm font-medium text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -627,6 +827,18 @@ export default function App() {
               )}
             </button>
 
+            {isLoggedIn && profile.role === 'owner' && (
+              <button
+                type="button"
+                aria-label="Admin Panel"
+                onClick={() => setAdminOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-400/50 bg-amber-500/15 hover:border-amber-300 text-amber-200 hover:text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4 text-amber-300" aria-hidden="true" />
+                <span className="hidden lg:inline">Admin</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setProfileOpen(true)}
@@ -638,12 +850,23 @@ export default function App() {
                 className="!w-6 !h-6 !rounded-md"
               />
               <span className="hidden sm:inline">
-                {authToken ? profile.username : 'Profile'}
+                {isLoggedIn ? profile.username : 'Profile'}
               </span>
               {profile.role === 'owner' && <OwnerTag compact />}
+              {isLoggedIn && <PlayerTags tags={profile.tags} compact />}
             </button>
 
-            {!authToken && (
+            {isLoggedIn ? (
+              <button
+                type="button"
+                aria-label="Log Out"
+                onClick={() => setLogoutConfirmOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-800 bg-[#0d1224] hover:border-rose-500/60 text-slate-200 hover:text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4 text-rose-400" aria-hidden="true" />
+                <span className="hidden sm:inline">Log Out</span>
+              </button>
+            ) : (
               <button
                 type="button"
                 onClick={() => setAuthOpen(true)}
@@ -683,18 +906,24 @@ export default function App() {
 
           {/* Player status line */}
           <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-xs text-slate-400">
-            <span className="inline-flex items-center gap-1.5">
-              <span>{authToken ? 'Logged in as' : 'Playing as'}</span>
+            <span className="inline-flex flex-wrap items-center justify-center gap-1.5">
+              <span>{isLoggedIn ? 'Logged in as' : 'Playing as'}</span>
               <strong className="text-white font-semibold">{profile.username}</strong>
               {profile.role === 'owner' && <OwnerTag compact />}
+              <PlayerTags tags={profile.tags} compact />
+              <PassBadges ownedPasses={profile.ownedPasses} compact />
             </span>
             <span aria-hidden="true">·</span>
-            <span className="inline-flex items-center gap-1 text-amber-300 font-mono tabular-nums">
+            <button
+              type="button"
+              onClick={() => setSuperbsShopOpen(true)}
+              className="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 font-mono tabular-nums cursor-pointer"
+            >
               <Coins className="w-3.5 h-3.5" aria-hidden="true" />
               {profile.superbs.toLocaleString()} Superbs
-            </span>
+            </button>
             <span aria-hidden="true">·</span>
-            {authToken ? (
+            {isLoggedIn ? (
               <span className="text-emerald-300">Progress saved to account</span>
             ) : (
               <button
@@ -724,6 +953,15 @@ export default function App() {
             >
               <Sparkles className="w-4 h-4 text-amber-300" aria-hidden="true" />
               <span>Avatar</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSuperbsShopOpen(true)}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-amber-500/45 hover:border-amber-400 bg-amber-500/10 text-amber-100 hover:text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Store className="w-4 h-4 text-amber-300" aria-hidden="true" />
+              <span>Superbs Shop</span>
             </button>
 
             <button
@@ -758,7 +996,27 @@ export default function App() {
               <span>Codes</span>
             </button>
 
-            {!authToken && (
+            {isLoggedIn && profile.role === 'owner' && (
+              <button
+                type="button"
+                onClick={() => setAdminOpen(true)}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-amber-400/55 hover:border-amber-300 bg-amber-500/15 text-amber-100 hover:text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4 text-amber-300" aria-hidden="true" />
+                <span>Admin Panel</span>
+              </button>
+            )}
+
+            {isLoggedIn ? (
+              <button
+                type="button"
+                onClick={() => setLogoutConfirmOpen(true)}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-slate-700/80 hover:border-rose-500/60 bg-[#0d1224] text-slate-100 hover:text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4 text-rose-400" aria-hidden="true" />
+                <span>Log Out</span>
+              </button>
+            ) : (
               <button
                 type="button"
                 onClick={() => setAuthOpen(true)}
@@ -854,9 +1112,10 @@ export default function App() {
                           {game.title}
                         </h3>
                         {game.creatorName && (
-                          <div className="mt-1 flex items-center gap-1.5 text-xs text-slate-400">
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
                             <span>by {game.creatorName}</span>
                             {game.creatorRole === 'owner' && <OwnerTag compact />}
+                            <PlayerTags tags={game.creatorTags} compact />
                           </div>
                         )}
                         <p className="mt-1.5 text-sm text-slate-300 leading-relaxed">
@@ -917,19 +1176,32 @@ export default function App() {
         onEquip={handleEquipAvatar}
       />
 
+      <SuperbsShopModal
+        open={superbsShopOpen}
+        onClose={() => setSuperbsShopOpen(false)}
+        profile={profile}
+        isLoggedIn={isLoggedIn}
+        onBuyPass={handleBuyGamePass}
+        onOpenAvatarShop={() => setAvatarShopOpen(true)}
+        onOpenCodes={() => setCodesOpen(true)}
+        onOpenAuth={() => setAuthOpen(true)}
+      />
+
       <ProfileModal
         open={profileOpen}
         onClose={() => setProfileOpen(false)}
         profile={profile}
         games={games}
-        isLoggedIn={Boolean(authToken)}
+        isLoggedIn={isLoggedIn}
+        authToken={authToken}
         saveError={profileSaveError}
         onUpdateProfile={handleUpdateProfile}
         onRemoveFriend={handleRemoveFriend}
         onOpenAvatarShop={() => setAvatarShopOpen(true)}
+        onOpenSuperbsShop={() => setSuperbsShopOpen(true)}
         onOpenFriends={() => setFriendsOpen(true)}
         onOpenAuth={() => setAuthOpen(true)}
-        onLogout={handleLogout}
+        onLogout={() => setLogoutConfirmOpen(true)}
       />
 
       <FriendsModal
@@ -937,7 +1209,7 @@ export default function App() {
         onClose={() => setFriendsOpen(false)}
         profile={profile}
         games={games}
-        isLoggedIn={Boolean(authToken)}
+        isLoggedIn={isLoggedIn}
         onSendFriendRequest={handleSendFriendRequest}
         onRespondFriendRequest={handleRespondFriendRequest}
         onCancelFriendRequest={handleCancelFriendRequest}
@@ -963,6 +1235,16 @@ export default function App() {
         onJoinPlaytest={() => setCreateOpen(true)}
       />
 
+      {isLoggedIn && profile.role === 'owner' && (
+        <AdminPanelModal
+          open={adminOpen}
+          onClose={() => setAdminOpen(false)}
+          profile={profile}
+          authToken={authToken}
+          onOwnerAccountUpdated={(account) => setProfile(hydrateProfileFromAccount(account))}
+        />
+      )}
+
       {playingGame && (
         <div
           role="dialog"
@@ -972,7 +1254,7 @@ export default function App() {
           onClick={handleGoHome}
         >
           <div
-            className="w-full max-w-5xl max-h-[92vh] overflow-y-auto"
+            className={`w-full ${chatOpen ? 'max-w-7xl' : 'max-w-5xl'} max-h-[92vh] overflow-y-auto`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
@@ -986,6 +1268,18 @@ export default function App() {
                 </span>
               </div>
               <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setChatOpen((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    chatOpen
+                      ? 'border-blue-500/60 bg-blue-600/20 text-blue-100 hover:bg-blue-600/30'
+                      : 'border-slate-700 bg-[#0d1224] text-slate-200 hover:border-blue-500 hover:text-white'
+                  }`}
+                >
+                  <MessageSquare className="w-3.5 h-3.5 text-blue-400" aria-hidden="true" />
+                  <span>{chatOpen ? 'Hide Chat' : 'Game Chat'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={handleGoHome}
@@ -1004,17 +1298,94 @@ export default function App() {
                 </button>
               </div>
             </div>
-            <CustomExperiencePlayer
-              game={playingGame}
-              playerUsername={profile.username}
-              playerAvatarId={profile.equippedAvatarId}
-              playerRole={profile.role}
-              shootoutCash={profile.shootoutCash}
-              shootoutOwnedWeapons={profile.shootoutOwnedWeapons}
-              shootoutEquippedWeapon={profile.shootoutEquippedWeapon}
-              onSaveShootoutState={handleSaveShootoutState}
-              onEarnSuperbs={handleEarnSuperbs}
-            />
+
+            <div className={chatOpen ? 'grid grid-cols-1 lg:grid-cols-12 gap-4 items-start' : ''}>
+              <div className={chatOpen ? 'lg:col-span-8 min-w-0' : ''}>
+                <CustomExperiencePlayer
+                  game={playingGame}
+                  playerUsername={profile.username}
+                  playerAvatarId={profile.equippedAvatarId}
+                  playerRole={profile.role}
+                  playerTags={profile.tags}
+                  ownedPasses={profile.ownedPasses}
+                  shootoutCash={profile.shootoutCash}
+                  shootoutOwnedWeapons={profile.shootoutOwnedWeapons}
+                  shootoutEquippedWeapon={profile.shootoutEquippedWeapon}
+                  onSaveShootoutState={handleSaveShootoutState}
+                  onEarnSuperbs={handleEarnSuperbs}
+                />
+              </div>
+
+              {chatOpen && (
+                <div className="lg:col-span-4 min-w-0">
+                  <GameChatPanel
+                    roomId={playingGame.id}
+                    roomTitle={playingGame.title}
+                    playerUsername={profile.username}
+                    isOwner={isLoggedIn && profile.role === 'owner'}
+                    authToken={authToken}
+                    onAccountUpdated={(account) =>
+                      setProfile(hydrateProfileFromAccount(account))
+                    }
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {logoutConfirmOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="logout-confirm-title"
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-[#04060e]/85 backdrop-blur-sm"
+          onClick={() => setLogoutConfirmOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-xl border border-slate-800 bg-[#0d1224] p-6 text-slate-100 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-lg border border-rose-500/35 bg-rose-500/15 flex items-center justify-center shrink-0">
+                  <LogOut className="w-4 h-4 text-rose-400" aria-hidden="true" />
+                </div>
+                <h2 id="logout-confirm-title" className="font-display text-lg font-bold text-white">
+                  Are you sure?
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLogoutConfirmOpen(false)}
+                aria-label="Cancel log out"
+                className="p-1.5 rounded-lg border border-slate-800 bg-slate-900/70 text-slate-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <p className="mt-3 text-sm text-slate-300 leading-relaxed">
+              Are you sure you want to log out of <strong className="text-white">{profile.username}</strong>? You can log back in anytime with your username or email and password.
+            </p>
+
+            <div className="mt-6 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setLogoutConfirmOpen(false)}
+                className="px-4 py-2 rounded-lg border border-slate-700 hover:border-slate-500 bg-[#090d1b] text-slate-200 hover:text-white text-xs font-semibold transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+              >
+                Yes, Log Out
+              </button>
+            </div>
           </div>
         </div>
       )}

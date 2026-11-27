@@ -1,7 +1,8 @@
 import {useEffect} from 'react';
-import {Check, Coins, Sparkles, X} from 'lucide-react';
+import {Check, Coins, Lock, Sparkles, X} from 'lucide-react';
 import {AVATAR_CATALOG, getAvatarById, type AvatarItem, type PlayerProfile} from '../data/playerProfile';
 import {AvatarPortrait} from './AvatarPortrait';
+import {OwnerTag} from './OwnerTag';
 
 interface AvatarShopModalProps {
   open: boolean;
@@ -30,6 +31,7 @@ export function AvatarShopModal({
   if (!open) return null;
 
   const equipped = getAvatarById(profile.equippedAvatarId);
+  const isOwner = profile.role === 'owner';
 
   return (
     <div
@@ -79,7 +81,12 @@ export function AvatarShopModal({
         <div className="px-6 py-5 border-b border-slate-800/80 bg-[#090d1b] flex items-center gap-4">
           <AvatarPortrait avatarId={equipped.id} size="lg" />
           <div>
-            <p className="text-xs text-blue-300 font-medium">Currently Equipped</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-xs text-blue-300 font-medium">
+                Currently Equipped · {profile.username}
+              </p>
+              {isOwner && <OwnerTag compact />}
+            </div>
             <h3 className="font-display text-lg font-bold text-white">{equipped.name}</h3>
             <p className="text-xs text-slate-400">{equipped.tagline}</p>
           </div>
@@ -88,28 +95,46 @@ export function AvatarShopModal({
         {/* Avatar Grid */}
         <div className="p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {AVATAR_CATALOG.map((item) => {
-            const isUnlocked = profile.unlockedAvatarIds.includes(item.id);
+            const isOwnerExclusive = Boolean(item.ownerOnly);
+            const isUnlocked = isOwnerExclusive
+              ? isOwner
+              : profile.unlockedAvatarIds.includes(item.id);
             const isEquipped = profile.equippedAvatarId === item.id;
             const canAfford = profile.superbs >= item.price;
 
             return (
               <div
                 key={item.id}
-                className={`p-4 rounded-xl border bg-[#10162c] flex flex-col justify-between gap-4 ${
-                  isEquipped ? 'border-blue-500' : 'border-slate-800/90'
+                className={`p-4 rounded-xl border flex flex-col justify-between gap-4 ${
+                  isOwnerExclusive
+                    ? isEquipped
+                      ? 'border-amber-400 bg-[#171207]'
+                      : 'border-amber-500/45 bg-[#12100a]'
+                    : isEquipped
+                      ? 'border-blue-500 bg-[#10162c]'
+                      : 'border-slate-800/90 bg-[#10162c]'
                 }`}
               >
                 <div className="flex flex-col items-center text-center">
                   <AvatarPortrait avatarId={item.id} size="xl" />
-                  <h4 className="mt-3 font-display text-base font-bold text-white">
-                    {item.name}
-                  </h4>
+                  <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
+                    <h4 className="font-display text-base font-bold text-white">
+                      {item.name}
+                    </h4>
+                    {isOwnerExclusive && <OwnerTag compact label="Owner Only" />}
+                  </div>
                   <p className="mt-1 text-xs text-slate-400 leading-snug">{item.tagline}</p>
                 </div>
 
                 <div>
                   <div className="mb-2.5 flex items-center justify-center gap-1.5 text-xs font-mono tabular-nums">
-                    {isUnlocked ? (
+                    {isOwnerExclusive ? (
+                      isOwner ? (
+                        <span className="text-amber-300">Owner Unlocked</span>
+                      ) : (
+                        <span className="text-slate-400">Locked · Owners Only</span>
+                      )
+                    ) : isUnlocked ? (
                       <span className="text-emerald-300">Owned</span>
                     ) : (
                       <span className={canAfford ? 'text-amber-300' : 'text-slate-400'}>
@@ -118,7 +143,16 @@ export function AvatarShopModal({
                     )}
                   </div>
 
-                  {isEquipped ? (
+                  {isOwnerExclusive && !isOwner ? (
+                    <button
+                      type="button"
+                      disabled
+                      className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg bg-slate-800/80 text-slate-400 text-xs font-semibold cursor-not-allowed"
+                    >
+                      <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Owners Only</span>
+                    </button>
+                  ) : isEquipped ? (
                     <button
                       type="button"
                       disabled
@@ -131,7 +165,11 @@ export function AvatarShopModal({
                     <button
                       type="button"
                       onClick={() => onEquip(item.id)}
-                      className="w-full py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+                      className={`w-full py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        isOwnerExclusive
+                          ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                          : 'bg-blue-600 hover:bg-blue-500 text-white'
+                      }`}
                     >
                       Equip Avatar
                     </button>

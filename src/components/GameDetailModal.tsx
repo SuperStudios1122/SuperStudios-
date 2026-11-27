@@ -2,6 +2,8 @@ import {useEffect} from 'react';
 import {Play, X} from 'lucide-react';
 import type {StudioGame} from '../data/games';
 import {GameCoverArt} from './GameCoverArt';
+import {OwnerTag} from './OwnerTag';
+import {PlayerTags} from './PlayerTags';
 
 interface GameDetailModalProps {
   game: StudioGame | null;
@@ -65,6 +67,13 @@ export function GameDetailModal({
           <h3 id="game-modal-title" className="mt-2 font-display text-2xl sm:text-3xl font-bold text-white">
             {game.title}
           </h3>
+          {game.creatorName && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+              <span>Created by {game.creatorName}</span>
+              {game.creatorRole === 'owner' && <OwnerTag compact />}
+              <PlayerTags tags={game.creatorTags} compact />
+            </div>
+          )}
           <p className="mt-3 text-sm sm:text-base text-slate-300 leading-relaxed">
             {game.description}
           </p>

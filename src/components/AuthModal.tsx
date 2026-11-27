@@ -1,5 +1,5 @@
 import {useEffect, useState} from 'react';
-import {Lock, LogIn, UserPlus, X} from 'lucide-react';
+import {Eye, EyeOff, Lock, LogIn, UserPlus, X} from 'lucide-react';
 import type {FriendRequestItem, PlayerProfile} from '../data/playerProfile';
 
 export interface AuthAccountPayload {
@@ -14,6 +14,8 @@ export interface AuthAccountPayload {
     superbs: number;
     equippedAvatarId: string;
     unlockedAvatarIds: string[];
+    ownedPasses?: string[];
+    tags?: string[];
     favoriteGameIds: string[];
     friends: PlayerProfile['friends'];
     redeemedCodes: string[];
@@ -29,7 +31,7 @@ interface AuthModalProps {
   open: boolean;
   onClose: () => void;
   currentProgress: PlayerProfile;
-  onAuthSuccess: (token: string, account: AuthAccountPayload) => void;
+  onAuthSuccess: (account: AuthAccountPayload, token?: string) => void;
 }
 
 export function AuthModal({
@@ -45,20 +47,40 @@ export function AuthModal({
   const [password, setPassword] = useState('');
   const [ownerPasscode, setOwnerPasscode] = useState('');
   const [showPasscodeInput, setShowPasscodeInput] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showOwnerPasscode, setShowOwnerPasscode] = useState(false);
   const [error, setError] = useState('');
+  const [noAccountsHint, setNoAccountsHint] = useState(false);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setError('');
+    setNoAccountsHint(false);
     setShowPasscodeInput(false);
     setOwnerPasscode('');
+    setShowPassword(false);
+    setShowOwnerPasscode(false);
+
+    let active = true;
+    fetch('/api/auth/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: {totalAccounts?: number} | null) => {
+        if (active && data && data.totalAccounts === 0) {
+          setMode('register');
+          setNoAccountsHint(true);
+        }
+      })
+      .catch(() => {});
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      active = false;
+      window.removeEventListener('keydown', onKey);
+    };
   }, [open, onClose]);
 
   if (!open) return null;
@@ -72,7 +94,11 @@ export function AuthModal({
       if (mode === 'login') {
         const res = await fetch('/api/auth/login', {
           method: 'POST',
-          headers: {'Content-Type': 'application/json'},
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'SuperStudios',
+          },
           body: JSON.stringify({
             identifier: identifier.trim(),
             password,
@@ -80,21 +106,29 @@ export function AuthModal({
         });
         const data = (await res.json()) as {
           error?: string;
+          noAccountsYet?: boolean;
           token?: string;
           account?: AuthAccountPayload;
         };
-        if (!res.ok || !data.token || !data.account) {
+        if (!res.ok || !data.account) {
+          if (data.noAccountsYet) {
+            setNoAccountsHint(true);
+          }
           setError(data.error || 'Could not log in. Check your credentials.');
           setLoading(false);
           return;
         }
-        onAuthSuccess(data.token, data.account);
+        onAuthSuccess(data.account, data.token);
         setPassword('');
         onClose();
       } else {
         const res = await fetch('/api/auth/register', {
           method: 'POST',
-          headers: {'Content-Type': 'application/json'},
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'SuperStudios',
+          },
           body: JSON.stringify({
             username: username.trim(),
             email: email.trim(),
@@ -105,6 +139,7 @@ export function AuthModal({
               superbs: currentProgress.superbs,
               equippedAvatarId: currentProgress.equippedAvatarId,
               unlockedAvatarIds: currentProgress.unlockedAvatarIds,
+              ownedPasses: currentProgress.ownedPasses,
               favoriteGameIds: currentProgress.favoriteGameIds,
               friends: currentProgress.friends,
               redeemedCodes: currentProgress.redeemedCodes,
@@ -121,7 +156,7 @@ export function AuthModal({
           token?: string;
           account?: AuthAccountPayload;
         };
-        if (!res.ok || !data.token || !data.account) {
+        if (!res.ok || !data.account) {
           if (data.requireOwnerPasscode) {
             setShowPasscodeInput(true);
           }
@@ -129,7 +164,7 @@ export function AuthModal({
           setLoading(false);
           return;
         }
-        onAuthSuccess(data.token, data.account);
+        onAuthSuccess(data.account, data.token);
         setPassword('');
         setOwnerPasscode('');
         onClose();
@@ -200,6 +235,12 @@ export function AuthModal({
             </button>
           </div>
 
+          {noAccountsHint && mode === 'register' && (
+            <div className="mb-4 p-3 rounded-lg border border-blue-500/35 bg-blue-600/10 text-xs text-blue-100 leading-relaxed">
+              No saved accounts exist on this preview server yet. Create your account below to save your progress (enter your Owner email to restore Owner access).
+            </div>
+          )}
+
           <form onSubmit={handleSubmit} noValidate className="space-y-4">
             {mode === 'login' ? (
               <div>
@@ -253,14 +294,29 @@ export function AuthModal({
               <label htmlFor="auth-password" className="block text-xs font-semibold text-slate-300 mb-1.5">
                 Password {mode === 'register' ? '(at least 6 characters)' : ''}
               </label>
-              <input
-                id="auth-password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter password"
-                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-700/90 bg-[#080c1a] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
-              />
+              <div className="relative">
+                <input
+                  id="auth-password"
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Enter password"
+                  className="w-full pl-3.5 pr-10 py-2.5 rounded-lg border border-slate-700/90 bg-[#080c1a] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-pressed={showPassword}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-white transition-colors cursor-pointer"
+                >
+                  {showPassword ? (
+                    <EyeOff className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="w-4 h-4" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
             </div>
 
             {mode === 'register' && showPasscodeInput && (
@@ -268,21 +324,48 @@ export function AuthModal({
                 <label htmlFor="auth-owner-passcode" className="block text-xs font-semibold text-slate-300 mb-1.5">
                   Verification Passcode
                 </label>
-                <input
-                  id="auth-owner-passcode"
-                  type="password"
-                  value={ownerPasscode}
-                  onChange={(e) => setOwnerPasscode(e.target.value)}
-                  placeholder="Enter verification passcode"
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-700/90 bg-[#080c1a] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
-                />
+                <div className="relative">
+                  <input
+                    id="auth-owner-passcode"
+                    type={showOwnerPasscode ? 'text' : 'password'}
+                    value={ownerPasscode}
+                    onChange={(e) => setOwnerPasscode(e.target.value)}
+                    placeholder="Enter verification passcode"
+                    className="w-full pl-3.5 pr-10 py-2.5 rounded-lg border border-slate-700/90 bg-[#080c1a] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowOwnerPasscode((prev) => !prev)}
+                    aria-label={showOwnerPasscode ? 'Hide passcode' : 'Show passcode'}
+                    aria-pressed={showOwnerPasscode}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-white transition-colors cursor-pointer"
+                  >
+                    {showOwnerPasscode ? (
+                      <EyeOff className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
               </div>
             )}
 
             {error && (
-              <p role="alert" className="text-xs text-rose-400">
-                {error}
-              </p>
+              <div role="alert" className="text-xs text-rose-400 space-y-1.5">
+                <p>{error}</p>
+                {noAccountsHint && mode === 'login' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('register');
+                      setError('');
+                    }}
+                    className="text-blue-300 hover:text-blue-200 underline underline-offset-4 cursor-pointer"
+                  >
+                    Switch to Create Account
+                  </button>
+                )}
+              </div>
             )}
 
             <button

@@ -12,10 +12,11 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import {getAvatarById} from '../data/playerProfile';
+import {getAvatarById, getPassBonuses} from '../data/playerProfile';
 import {soundFx} from '../utils/soundFx';
 import {AvatarPortrait} from './AvatarPortrait';
 import {OwnerTag} from './OwnerTag';
+import {PlayerTags} from './PlayerTags';
 
 type MatchState = 'LOBBY' | 'PLAYING' | 'SHOP' | 'PAUSED' | 'MATCH_OVER';
 
@@ -23,6 +24,8 @@ interface ShootoutGameProps {
   playerUsername?: string;
   playerAvatarId?: string;
   playerRole?: 'owner' | 'player';
+  playerTags?: string[];
+  ownedPasses?: string[];
   initialCash?: number;
   initialOwnedWeapons?: string[];
   initialEquippedWeapon?: string;
@@ -217,12 +220,15 @@ export function ShootoutGame({
   playerUsername = 'PlayerOne',
   playerAvatarId = 'rookie-striker',
   playerRole = 'player',
+  playerTags = [],
+  ownedPasses = [],
   initialCash = 250,
   initialOwnedWeapons = ['pistol'],
   initialEquippedWeapon = 'pistol',
   onSaveShootoutState,
   onEarnSuperbs,
 }: ShootoutGameProps) {
+  const passBonuses = getPassBonuses(ownedPasses);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [matchState, setMatchState] = useState<MatchState>('LOBBY');
@@ -288,6 +294,9 @@ export function ShootoutGame({
 
   const playerRoleRef = useRef<'owner' | 'player'>(playerRole);
   playerRoleRef.current = playerRole;
+
+  const passBonusesRef = useRef(passBonuses);
+  passBonusesRef.current = passBonuses;
 
   const arenaModeRef = useRef(arenaMode);
   arenaModeRef.current = arenaMode;
@@ -383,6 +392,7 @@ export function ShootoutGame({
     s.shake = 0;
     s.matchTimer = MATCH_DURATION_SEC;
 
+    const bonusHp = 100 + passBonusesRef.current.bonusMaxHp;
     const player: Combatant = {
       id: 'player',
       name: cleanName,
@@ -391,8 +401,8 @@ export function ShootoutGame({
       x: s.w * 0.14,
       y: s.h * 0.5,
       aimAngle: 0,
-      hp: 100,
-      maxHp: 100,
+      hp: bonusHp,
+      maxHp: bonusHp,
       kills: 0,
       deaths: 0,
       streak: 0,
@@ -433,7 +443,20 @@ export function ShootoutGame({
 
     s.combatants = [player, ...bots];
 
-    setHealth(100);
+    if (passBonusesRef.current.bonusStartingCash > 0) {
+      const minPassCash = 250 + passBonusesRef.current.bonusStartingCash;
+      if (cashRef.current < minPassCash) {
+        cashRef.current = minPassCash;
+        setCash(minPassCash);
+        onSaveShootoutStateRef.current?.(
+          minPassCash,
+          ownedWeaponsRef.current,
+          equippedIdRef.current
+        );
+      }
+    }
+
+    setHealth(100 + passBonusesRef.current.bonusMaxHp);
     setMatchSuperbs(0);
     setAmmo(startWeapon.magSize);
     setReloading(false);
@@ -458,7 +481,7 @@ export function ShootoutGame({
     if (matchStateRef.current !== 'PLAYING' || s.reloadTimer > 0 || s.ammo === weapon.magSize) {
       return;
     }
-    s.reloadTimer = weapon.reloadTime;
+    s.reloadTimer = weapon.reloadTime * passBonusesRef.current.reloadFactor;
     setReloading(true);
     soundFx.playPickup(1);
   }, [getWeapon]);
@@ -541,7 +564,19 @@ export function ShootoutGame({
 
   // Keyboard shortcuts
   useEffect(() => {
+    const isTypingTarget = (target: EventTarget | null): boolean => {
+      const el = target as HTMLElement | null;
+      return Boolean(
+        el &&
+          (el.tagName === 'INPUT' ||
+            el.tagName === 'TEXTAREA' ||
+            el.tagName === 'SELECT' ||
+            el.isContentEditable)
+      );
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isTypingTarget(e.target)) return;
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) {
         if (matchStateRef.current === 'PLAYING') e.preventDefault();
       }
@@ -565,7 +600,10 @@ export function ShootoutGame({
         }
       }
     };
-    const onKeyUp = (e: KeyboardEvent) => simRef.current.keys.delete(e.key.toLowerCase());
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (isTypingTarget(e.target)) return;
+      simRef.current.keys.delete(e.key.toLowerCase());
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     return () => {
@@ -647,7 +685,7 @@ export function ShootoutGame({
               if (c.isPlayer) {
                 s.ammo = weapon.magSize;
                 setAmmo(weapon.magSize);
-                setHealth(100);
+                setHealth(c.maxHp);
               }
             }
             continue;
@@ -802,7 +840,7 @@ export function ShootoutGame({
 
                   if (killer.isPlayer) {
                     const killCash = arenaModeRef.current === 'High Stakes' ? 220 : 140;
-                    const superbBonus = 25;
+                    const superbBonus = Math.round(25 * passBonusesRef.current.superbsMultiplier);
                     const nextCash = cashRef.current + killCash;
                     cashRef.current = nextCash;
                     setCash(nextCash);
@@ -821,7 +859,7 @@ export function ShootoutGame({
                       text:
                         killer.streak >= 2
                           ? `${killer.streak}x STREAK · +$${killCash}`
-                          : `+$${killCash} · +25 Superbs`,
+                          : `+$${killCash} · +${superbBonus} Superbs`,
                       color: '#6ee7b7',
                       life: 1.1,
                       maxLife: 1.1,
@@ -898,7 +936,8 @@ export function ShootoutGame({
 
         if (s.matchTimer <= 0) {
           const top = [...s.combatants].sort((a, b) => b.kills - a.kills)[0];
-          const matchReward = top?.isPlayer ? 200 : 100;
+          const baseMatchReward = top?.isPlayer ? 200 : 100;
+          const matchReward = Math.round(baseMatchReward * passBonusesRef.current.superbsMultiplier);
           const nextCash = cashRef.current + (top?.isPlayer ? 350 : 150);
           cashRef.current = nextCash;
           setCash(nextCash);
@@ -1054,12 +1093,64 @@ export function ShootoutGame({
 
         ctx.restore();
 
+        // Exclusive Sovereign Golden Crown crest above helmet
+        if (c.avatarId === 'studio-sovereign') {
+          ctx.save();
+          ctx.translate(c.x, c.y - 13);
+          ctx.fillStyle = '#fbbf24';
+          ctx.strokeStyle = '#fef08a';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(-6, 2);
+          ctx.lineTo(-5, -4);
+          ctx.lineTo(-2, -1);
+          ctx.lineTo(0, -6);
+          ctx.lineTo(2, -1);
+          ctx.lineTo(5, -4);
+          ctx.lineTo(6, 2);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+        // Exclusive Apex Architect winged diamond sigil above helmet
+        if (c.avatarId === 'creator-apex') {
+          ctx.save();
+          ctx.translate(c.x, c.y - 13);
+          ctx.fillStyle = '#e11d48';
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(-3, 2);
+          ctx.lineTo(-10, -4);
+          ctx.lineTo(-4, -2);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(3, 2);
+          ctx.lineTo(10, -4);
+          ctx.lineTo(4, -2);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#fde047';
+          ctx.beginPath();
+          ctx.moveTo(0, -7);
+          ctx.lineTo(3, -3);
+          ctx.lineTo(0, 1);
+          ctx.lineTo(-3, -3);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+
         // Nameplate & HP bar
         const isOwnerPlayer = c.isPlayer && playerRoleRef.current === 'owner';
         ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'center';
         ctx.fillStyle = isOwnerPlayer ? '#fcd34d' : c.isPlayer ? '#93c5fd' : '#e2e8f0';
-        ctx.fillText(isOwnerPlayer ? `[OWNER] ${c.name}` : c.name, c.x, c.y - 22);
+        ctx.fillText(isOwnerPlayer ? `[OWNER] ${c.name}` : c.name, c.x, c.y - 24);
 
         ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
         ctx.fillRect(c.x - 16, c.y - 18, 32, 3.5);
@@ -1267,11 +1358,14 @@ export function ShootoutGame({
 
                 <div className="mt-4 space-y-3">
                   <div>
-                    <div className="flex items-center justify-between gap-2 mb-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                       <label htmlFor="shootout-callsign" className="block text-xs text-slate-400">
                         Callsign
                       </label>
-                      {playerRole === 'owner' && <OwnerTag compact />}
+                      <div className="flex flex-wrap items-center gap-1">
+                        {playerRole === 'owner' && <OwnerTag compact />}
+                        <PlayerTags tags={playerTags} compact />
+                      </div>
                     </div>
                     <input
                       id="shootout-callsign"
@@ -1481,12 +1575,13 @@ export function ShootoutGame({
                         : 'bg-[#0d1224] text-slate-300'
                     }`}
                   >
-                    <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                       <AvatarPortrait avatarId={row.avatarId} size="sm" className="!w-6 !h-6 !rounded-md" />
                       <span className="truncate">
                         {idx + 1}. {row.name}
                       </span>
                       {row.isPlayer && playerRole === 'owner' && <OwnerTag compact />}
+                      {row.isPlayer && <PlayerTags tags={playerTags} compact />}
                     </div>
                     <span className="font-mono tabular-nums text-slate-200 shrink-0">
                       {row.kills}K

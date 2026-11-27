@@ -276,7 +276,19 @@ export function StarlightDriftGame({customTitle}: StarlightDriftGameProps) {
 
   // Keyboard bindings
   useEffect(() => {
+    const isTypingTarget = (target: EventTarget | null): boolean => {
+      const el = target as HTMLElement | null;
+      return Boolean(
+        el &&
+          (el.tagName === 'INPUT' ||
+            el.tagName === 'TEXTAREA' ||
+            el.tagName === 'SELECT' ||
+            el.isContentEditable)
+      );
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isTypingTarget(e.target)) return;
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) {
         if (gameStateRef.current === 'PLAYING') {
           e.preventDefault();
@@ -293,6 +305,7 @@ export function StarlightDriftGame({customTitle}: StarlightDriftGameProps) {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if (isTypingTarget(e.target)) return;
       simRef.current.keys.delete(e.key.toLowerCase());
     };
 

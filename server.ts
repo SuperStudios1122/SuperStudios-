@@ -1,9 +1,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import dotenv from 'dotenv';
 import express, {type NextFunction, type Request, type Response} from 'express';
+import {WebSocketServer, type RawData, type WebSocket} from 'ws';
 
 dotenv.config();
 
@@ -12,18 +14,40 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const OWNER_EMAIL = 'shaikhalialiali528@gmail.com';
-const SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length > 0
-    ? process.env.SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
 
-const DATA_DIR = path.resolve(__dirname, 'data');
+const DATA_DIR = process.env.DATA_DIR?.trim()
+  ? path.resolve(process.env.DATA_DIR.trim())
+  : path.resolve(__dirname, 'data');
 const STORE_PATH = path.resolve(DATA_DIR, 'accounts.json');
+const SECRET_PATH = path.resolve(DATA_DIR, '.session-secret');
 
 // Path confinement guard
-if (!STORE_PATH.startsWith(DATA_DIR + path.sep)) {
+if (!STORE_PATH.startsWith(DATA_DIR + path.sep) || !SECRET_PATH.startsWith(DATA_DIR + path.sep)) {
   throw new Error('Invalid store path');
 }
+
+function resolveSessionSecret(): string {
+  const fromEnv = process.env.SESSION_SECRET?.trim();
+  if (fromEnv && fromEnv.length >= 16) {
+    return fromEnv;
+  }
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, {recursive: true});
+    }
+    if (fs.existsSync(SECRET_PATH)) {
+      const saved = fs.readFileSync(SECRET_PATH, 'utf8').trim();
+      if (saved.length >= 32) return saved;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(SECRET_PATH, generated, {encoding: 'utf8', mode: 0o600});
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const SESSION_SECRET = resolveSessionSecret();
 
 interface StoredFriend {
   id: string;
@@ -32,6 +56,7 @@ interface StoredFriend {
   bio: string;
   favoriteGenre: string;
   role?: 'owner' | 'player';
+  tags?: string[];
   isNpc?: boolean;
 }
 
@@ -41,6 +66,7 @@ interface FriendRequestRecord {
   avatarId: string;
   bio: string;
   role: 'owner' | 'player';
+  tags?: string[];
   createdAt: string;
 }
 
@@ -59,10 +85,11 @@ interface StoredGame {
     sessionLength: string;
     controls: string;
   };
-  artVariant: 'tycoon' | 'horror' | 'simulation' | 'roleplay' | 'shootout';
+  artVariant: 'tycoon' | 'horror' | 'simulation' | 'roleplay' | 'shootout' | 'doom';
   playable?: boolean;
   creatorName?: string;
   creatorRole?: 'owner' | 'player';
+  creatorTags?: string[];
   config?: {
     theme: 'Cosmic Blue' | 'Crimson Dusk' | 'Emerald Wilds' | 'Royal Violet';
     pace: 'Relaxed' | 'Balanced' | 'Intense';
@@ -75,6 +102,8 @@ interface AccountProgress {
   superbs: number;
   equippedAvatarId: string;
   unlockedAvatarIds: string[];
+  ownedPasses: string[];
+  tags: string[];
   favoriteGameIds: string[];
   friends: StoredFriend[];
   redeemedCodes: string[];
@@ -108,7 +137,9 @@ const DEFAULT_PROGRESS: AccountProgress = {
   superbs: 500,
   equippedAvatarId: 'rookie-striker',
   unlockedAvatarIds: ['rookie-striker'],
-  favoriteGameIds: ['shootout'],
+  ownedPasses: [],
+  tags: [],
+  favoriteGameIds: ['shootout', 'super-doom'],
   friends: [],
   redeemedCodes: [],
   createdGames: [],
@@ -154,14 +185,98 @@ function verifyPassword(password: string, salt: string, expectedHash: string): b
   return crypto.timingSafeEqual(actual, expected);
 }
 
+const SESSION_COOKIE_NAME = 'ss_session';
+
 function signToken(accountId: string): string {
-  const exp = Date.now() + 7 * 24 * 60 * 60 * 1000;
+  const exp = Date.now() + 365 * 24 * 60 * 60 * 1000;
   const payload = Buffer.from(JSON.stringify({sub: accountId, exp})).toString('base64url');
   const sig = crypto
     .createHmac('sha256', SESSION_SECRET)
     .update(payload)
     .digest('base64url');
   return `${payload}.${sig}`;
+}
+
+function getCookieFromHeader(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key === name) {
+      try {
+        return decodeURIComponent(part.slice(eqIdx + 1).trim());
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function getCookie(req: Request, name: string): string | null {
+  return getCookieFromHeader(req.headers.cookie, name);
+}
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const forwardedProto = req.headers['x-forwarded-proto'];
+  if (typeof forwardedProto === 'string' && forwardedProto.split(',')[0].trim() === 'https') {
+    return true;
+  }
+  if (process.env.APP_URL?.trim().startsWith('https://')) {
+    return true;
+  }
+  return false;
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const maxAgeSec = 365 * 24 * 60 * 60;
+  const attrs = isHttpsRequest(req)
+    ? 'HttpOnly; Secure; SameSite=None; Partitioned'
+    : 'HttpOnly; SameSite=Lax';
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${maxAgeSec}; ${attrs}`
+  );
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const attrs = isHttpsRequest(req)
+    ? 'HttpOnly; Secure; SameSite=None; Partitioned'
+    : 'HttpOnly; SameSite=Lax';
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; ${attrs}`
+  );
+}
+
+function isSameOriginMutation(req: Request): boolean {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return true;
+  }
+  const hasCustomHeader = req.headers['x-requested-with'] === 'SuperStudios';
+  const origin = req.headers.origin;
+  const forwardedHost = req.headers['x-forwarded-host'];
+  const host = (forwardedHost || req.headers.host || '')
+    .toString()
+    .split(',')[0]
+    .trim();
+  const isLocalProxyHost =
+    !forwardedHost && (host.startsWith('127.0.0.1') || host.startsWith('localhost'));
+
+  if (origin && !isLocalProxyHost) {
+    try {
+      const originHost = new URL(origin).host;
+      if (host && originHost !== host) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return hasCustomHeader || Boolean(origin && host);
 }
 
 function verifyToken(token: string): {sub: string} | null {
@@ -192,8 +307,54 @@ function verifyToken(token: string): {sub: string} | null {
   }
 }
 
+const TAG_ALIASES: Record<string, string> = {
+  verified: 'verified',
+  verify: 'verified',
+  checkmark: 'verified',
+  admin: 'admin',
+  mod: 'mod',
+  moderator: 'mod',
+  'vip-star': 'vip-star',
+  star: 'vip-star',
+  'star creator': 'vip-star',
+  'star-creator': 'vip-star',
+  pro: 'pro',
+  tester: 'tester',
+  'beta tester': 'tester',
+  'beta-tester': 'tester',
+  og: 'og',
+};
+
+function normalizeTagInput(raw: string): string | null {
+  const collapsed = raw.trim().replace(/\s+/g, ' ');
+  if (!collapsed) return null;
+  const lower = collapsed.toLowerCase();
+  if (lower === 'owner' || lower === 'owner only') {
+    return null;
+  }
+  if (lower in TAG_ALIASES) {
+    return TAG_ALIASES[lower];
+  }
+  if (collapsed.length < 2 || collapsed.length > 18) return null;
+  if (!/^[a-zA-Z0-9 _-]+$/.test(collapsed)) return null;
+  return collapsed;
+}
+
 function getEffectiveRole(acc: AccountRecord): 'owner' | 'player' {
   return acc.emailLower === OWNER_EMAIL ? 'owner' : 'player';
+}
+
+function getEffectiveTags(acc: AccountRecord): string[] {
+  const role = getEffectiveRole(acc);
+  const raw = Array.isArray(acc.progress.tags) ? acc.progress.tags : [];
+  const cleaned = raw
+    .filter((t): t is string => typeof t === 'string')
+    .map((t) => normalizeTagInput(t))
+    .filter((t): t is string => Boolean(t));
+  if (role === 'owner' && !cleaned.includes('verified')) {
+    cleaned.unshift('verified');
+  }
+  return Array.from(new Set(cleaned)).slice(0, 12);
 }
 
 function toFriendEntry(acc: AccountRecord): StoredFriend {
@@ -204,6 +365,7 @@ function toFriendEntry(acc: AccountRecord): StoredFriend {
     bio: acc.progress.bio,
     favoriteGenre: 'Simulation',
     role: getEffectiveRole(acc),
+    tags: getEffectiveTags(acc),
   };
 }
 
@@ -214,29 +376,132 @@ function toRequestEntry(acc: AccountRecord): FriendRequestRecord {
     avatarId: acc.progress.equippedAvatarId,
     bio: acc.progress.bio,
     role: getEffectiveRole(acc),
+    tags: getEffectiveTags(acc),
     createdAt: new Date().toISOString(),
   };
 }
 
+const OWNER_AVATAR_IDS = ['studio-sovereign', 'creator-apex'] as const;
+const OWNER_AVATAR_SET = new Set<string>(OWNER_AVATAR_IDS);
+
+const SHOP_AVATAR_IDS = [
+  'rookie-striker',
+  'cyber-recon',
+  'crimson-vanguard',
+  'phantom-sniper',
+  'emerald-warden',
+  'solar-commander',
+] as const;
+
+const SHOOTOUT_WEAPON_IDS = ['pistol', 'smg', 'shotgun', 'rifle', 'sniper', 'lmg'] as const;
+
+const GAME_PASS_PRICES: Record<string, number> = {
+  'vip-pass': 2500,
+  'premium-pass': 5500,
+  'super-pass': 12000,
+};
+
 function sanitizeAccountResponse(acc: AccountRecord) {
+  const effectiveRole = getEffectiveRole(acc);
+  const unlocked = Array.isArray(acc.progress.unlockedAvatarIds)
+    ? acc.progress.unlockedAvatarIds.filter(
+        (id) => effectiveRole === 'owner' || !OWNER_AVATAR_SET.has(id)
+      )
+    : ['rookie-striker'];
+  if (effectiveRole === 'owner') {
+    for (const ownerAvatarId of OWNER_AVATAR_IDS) {
+      if (!unlocked.includes(ownerAvatarId)) {
+        unlocked.push(ownerAvatarId);
+      }
+    }
+  }
+  const equipped =
+    effectiveRole !== 'owner' && OWNER_AVATAR_SET.has(acc.progress.equippedAvatarId)
+      ? 'rookie-striker'
+      : acc.progress.equippedAvatarId;
+
+  const ownedPasses = Array.isArray(acc.progress.ownedPasses)
+    ? acc.progress.ownedPasses.filter((id) => id in GAME_PASS_PRICES)
+    : [];
+  const effectiveTags = getEffectiveTags(acc);
+
   return {
     id: acc.id,
     username: acc.username,
     email: acc.emailLower || null,
-    role: getEffectiveRole(acc),
+    role: effectiveRole,
     incomingFriendRequests: Array.isArray(acc.incomingFriendRequests)
       ? acc.incomingFriendRequests
       : [],
     outgoingFriendRequests: Array.isArray(acc.outgoingFriendRequests)
       ? acc.outgoingFriendRequests
       : [],
-    progress: acc.progress,
+    progress: {
+      ...acc.progress,
+      equippedAvatarId: equipped,
+      unlockedAvatarIds: unlocked,
+      ownedPasses,
+      tags: effectiveTags,
+    },
   };
 }
 
-function sanitizeProgress(raw: unknown, existing: AccountProgress): AccountProgress {
-  if (!raw || typeof raw !== 'object') return existing;
+function sanitizeProgress(
+  raw: unknown,
+  existing: AccountProgress,
+  role: 'owner' | 'player' = 'player',
+  allowInitialPasses = false
+): AccountProgress {
+  const existingTags = Array.isArray(existing.tags)
+    ? existing.tags
+        .filter((t): t is string => typeof t === 'string')
+        .map((t) => normalizeTagInput(t))
+        .filter((t): t is string => Boolean(t))
+    : [];
+  if (role === 'owner' && !existingTags.includes('verified')) {
+    existingTags.unshift('verified');
+  }
+  const safeTags = Array.from(new Set(existingTags)).slice(0, 12);
+
+  if (!raw || typeof raw !== 'object') return {...existing, tags: safeTags};
   const p = raw as Partial<AccountProgress>;
+
+  const rawUnlocked = Array.isArray(p.unlockedAvatarIds)
+    ? p.unlockedAvatarIds.filter((x): x is string => typeof x === 'string').slice(0, 32)
+    : existing.unlockedAvatarIds;
+  const filteredUnlocked = rawUnlocked.filter(
+    (id) => role === 'owner' || !OWNER_AVATAR_SET.has(id)
+  );
+  if (role === 'owner') {
+    for (const ownerAvatarId of OWNER_AVATAR_IDS) {
+      if (!filteredUnlocked.includes(ownerAvatarId)) {
+        filteredUnlocked.push(ownerAvatarId);
+      }
+    }
+  }
+
+  const candidateEquipped =
+    typeof p.equippedAvatarId === 'string' && p.equippedAvatarId.length <= 64
+      ? p.equippedAvatarId
+      : existing.equippedAvatarId;
+  const safeEquipped =
+    role !== 'owner' && OWNER_AVATAR_SET.has(candidateEquipped)
+      ? 'rookie-striker'
+      : candidateEquipped;
+
+  const existingPasses = Array.isArray(existing.ownedPasses)
+    ? existing.ownedPasses.filter((id) => id in GAME_PASS_PRICES)
+    : [];
+  const nextOwnedPasses =
+    allowInitialPasses && Array.isArray(p.ownedPasses)
+      ? Array.from(
+          new Set(
+            p.ownedPasses.filter(
+              (x): x is string => typeof x === 'string' && x in GAME_PASS_PRICES
+            )
+          )
+        )
+      : existingPasses;
 
   return {
     bio: typeof p.bio === 'string' ? p.bio.slice(0, 240) : existing.bio,
@@ -244,13 +509,10 @@ function sanitizeProgress(raw: unknown, existing: AccountProgress): AccountProgr
       typeof p.superbs === 'number' && Number.isFinite(p.superbs) && p.superbs >= 0
         ? Math.min(10_000_000, Math.floor(p.superbs))
         : existing.superbs,
-    equippedAvatarId:
-      typeof p.equippedAvatarId === 'string' && p.equippedAvatarId.length <= 64
-        ? p.equippedAvatarId
-        : existing.equippedAvatarId,
-    unlockedAvatarIds: Array.isArray(p.unlockedAvatarIds)
-      ? p.unlockedAvatarIds.filter((x): x is string => typeof x === 'string').slice(0, 32)
-      : existing.unlockedAvatarIds,
+    equippedAvatarId: safeEquipped,
+    unlockedAvatarIds: filteredUnlocked,
+    ownedPasses: nextOwnedPasses,
+    tags: safeTags,
     favoriteGameIds: Array.isArray(p.favoriteGameIds)
       ? p.favoriteGameIds.filter((x): x is string => typeof x === 'string').slice(0, 64)
       : existing.favoriteGameIds,
@@ -291,13 +553,24 @@ interface AuthedRequest extends Request {
 
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) {
+  const bearerToken = header && header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : null;
+  const cookieToken = getCookie(req, SESSION_COOKIE_NAME);
+  const token = bearerToken || cookieToken;
+
+  if (!token) {
     res.status(401).json({error: 'Authentication required.'});
     return;
   }
-  const token = header.slice('Bearer '.length).trim();
+
+  // Enforce Origin / X-Requested-With verification on cookie-authenticated mutations
+  if (!bearerToken && cookieToken && !isSameOriginMutation(req)) {
+    res.status(403).json({error: 'Cross-origin request blocked.'});
+    return;
+  }
+
   const verified = verifyToken(token);
   if (!verified) {
+    if (cookieToken) clearSessionCookie(req, res);
     res.status(401).json({error: 'Session expired or invalid. Please log in again.'});
     return;
   }
@@ -305,9 +578,399 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   next();
 }
 
+function requireOwner(req: AuthedRequest, res: Response, next: NextFunction) {
+  const store = readStore();
+  const acc = store.accounts.find((a) => a.id === req.accountId);
+  if (!acc || getEffectiveRole(acc) !== 'owner') {
+    res.status(403).json({error: 'Owner authorization required.'});
+    return;
+  }
+  next();
+}
+
+interface ChatMessageRecord {
+  id: string;
+  roomId: string;
+  kind: 'chat' | 'system' | 'announcement';
+  senderId: string | null;
+  senderName: string;
+  senderRole: 'owner' | 'player';
+  avatarId: string;
+  ownedPasses: string[];
+  senderTags: string[];
+  text: string;
+  createdAt: string;
+}
+
+interface ConnectedChatClient {
+  ws: WebSocket;
+  clientId: string;
+  accountId: string | null;
+  username: string;
+  role: 'owner' | 'player';
+  avatarId: string;
+  ownedPasses: string[];
+  tags: string[];
+  roomId: string | null;
+}
+
+function safeAdminPlayerSummary(acc: AccountRecord) {
+  const role = getEffectiveRole(acc);
+  const ownedPasses = Array.isArray(acc.progress.ownedPasses)
+    ? acc.progress.ownedPasses.filter((id) => id in GAME_PASS_PRICES)
+    : [];
+  const unlockedAvatars = Array.isArray(acc.progress.unlockedAvatarIds)
+    ? acc.progress.unlockedAvatarIds.filter((id) => role === 'owner' || !OWNER_AVATAR_SET.has(id))
+    : ['rookie-striker'];
+  if (role === 'owner') {
+    for (const ownerAvatarId of OWNER_AVATAR_IDS) {
+      if (!unlockedAvatars.includes(ownerAvatarId)) unlockedAvatars.push(ownerAvatarId);
+    }
+  }
+  return {
+    id: acc.id,
+    username: acc.username,
+    role,
+    superbs: acc.progress.superbs,
+    equippedAvatarId:
+      role !== 'owner' && OWNER_AVATAR_SET.has(acc.progress.equippedAvatarId)
+        ? 'rookie-striker'
+        : acc.progress.equippedAvatarId,
+    unlockedAvatarIds: unlockedAvatars,
+    ownedPasses,
+    tags: getEffectiveTags(acc),
+    shootoutCash: acc.progress.shootoutCash,
+    shootoutOwnedWeapons: Array.isArray(acc.progress.shootoutOwnedWeapons)
+      ? acc.progress.shootoutOwnedWeapons
+      : ['pistol'],
+    shootoutEquippedWeapon: acc.progress.shootoutEquippedWeapon || 'pistol',
+    createdGamesCount: acc.progress.createdGames.length,
+    friendsCount: acc.progress.friends.length,
+    createdAt: acc.createdAt,
+  };
+}
+
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
   app.use(express.json({limit: '512kb'}));
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({
+      ok: true,
+      status: 'healthy',
+      service: 'SuperStudios',
+      uptimeSec: Math.floor(process.uptime()),
+    });
+  });
+
+  const httpServer = http.createServer(app);
+  const wss = new WebSocketServer({noServer: true});
+  const chatClients = new Set<ConnectedChatClient>();
+  const roomHistories = new Map<string, ChatMessageRecord[]>();
+
+  const sendWsJson = (ws: WebSocket, payload: unknown) => {
+    if (ws.readyState === ws.OPEN) {
+      ws.send(JSON.stringify(payload));
+    }
+  };
+
+  const broadcastPresence = (roomId: string) => {
+    const usersInRoom: Array<{
+      clientId: string;
+      username: string;
+      role: 'owner' | 'player';
+      avatarId: string;
+      ownedPasses: string[];
+      tags: string[];
+    }> = [];
+    const seenKeys = new Set<string>();
+    for (const c of chatClients) {
+      if (c.roomId !== roomId) continue;
+      const dedupeKey = c.accountId || c.clientId;
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
+      usersInRoom.push({
+        clientId: c.clientId,
+        username: c.username,
+        role: c.role,
+        avatarId: c.avatarId,
+        ownedPasses: c.ownedPasses,
+        tags: c.tags,
+      });
+    }
+    const packet = {
+      type: 'chat:presence',
+      roomId,
+      onlineCount: usersInRoom.length,
+      users: usersInRoom,
+    };
+    for (const c of chatClients) {
+      if (c.roomId === roomId) {
+        sendWsJson(c.ws, packet);
+      }
+    }
+  };
+
+  const appendAndBroadcastMessage = (msg: ChatMessageRecord) => {
+    const list = roomHistories.get(msg.roomId) ?? [];
+    list.push(msg);
+    if (list.length > 60) {
+      list.splice(0, list.length - 60);
+    }
+    roomHistories.set(msg.roomId, list);
+    for (const c of chatClients) {
+      if (c.roomId === msg.roomId) {
+        sendWsJson(c.ws, {type: 'chat:message', message: msg});
+      }
+    }
+  };
+
+  const broadcastGlobalAnnouncement = (author: AccountRecord, text: string) => {
+    const cleanText = text.trim().slice(0, 280);
+    if (!cleanText) return;
+    const activeRooms = new Set<string>(roomHistories.keys());
+    for (const c of chatClients) {
+      if (c.roomId) activeRooms.add(c.roomId);
+    }
+    const createdAt = new Date().toISOString();
+    const authorPasses = Array.isArray(author.progress.ownedPasses)
+      ? author.progress.ownedPasses.filter((id) => id in GAME_PASS_PRICES)
+      : [];
+    const authorTags = getEffectiveTags(author);
+    const msgId = `ann_${crypto.randomBytes(6).toString('hex')}`;
+
+    for (const rId of activeRooms) {
+      const msg: ChatMessageRecord = {
+        id: msgId,
+        roomId: rId,
+        kind: 'announcement',
+        senderId: author.id,
+        senderName: author.username,
+        senderRole: 'owner',
+        avatarId: author.progress.equippedAvatarId,
+        ownedPasses: authorPasses,
+        senderTags: authorTags,
+        text: cleanText,
+        createdAt,
+      };
+      const list = roomHistories.get(rId) ?? [];
+      list.push(msg);
+      if (list.length > 60) list.splice(0, list.length - 60);
+      roomHistories.set(rId, list);
+    }
+
+    const baseMessage: ChatMessageRecord = {
+      id: msgId,
+      roomId: 'global',
+      kind: 'announcement',
+      senderId: author.id,
+      senderName: author.username,
+      senderRole: 'owner',
+      avatarId: author.progress.equippedAvatarId,
+      ownedPasses: authorPasses,
+      senderTags: authorTags,
+      text: cleanText,
+      createdAt,
+    };
+
+    for (const c of chatClients) {
+      if (!c.roomId) continue;
+      sendWsJson(c.ws, {
+        type: 'chat:message',
+        message: {...baseMessage, roomId: c.roomId},
+      });
+    }
+  };
+
+  const clearAllChats = () => {
+    roomHistories.clear();
+    for (const c of chatClients) {
+      if (c.roomId) {
+        sendWsJson(c.ws, {type: 'chat:cleared', roomId: c.roomId});
+      }
+    }
+  };
+
+  const pushAccountUpdated = (account: AccountRecord) => {
+    const sanitized = sanitizeAccountResponse(account);
+    const roomsToRefresh = new Set<string>();
+    for (const c of chatClients) {
+      if (c.accountId === account.id) {
+        c.username = sanitized.username;
+        c.role = sanitized.role;
+        c.avatarId = sanitized.progress.equippedAvatarId;
+        c.ownedPasses = sanitized.progress.ownedPasses;
+        c.tags = sanitized.progress.tags;
+        if (c.roomId) roomsToRefresh.add(c.roomId);
+        sendWsJson(c.ws, {type: 'account:updated', account: sanitized});
+      }
+    }
+    for (const rId of roomsToRefresh) {
+      broadcastPresence(rId);
+    }
+  };
+
+  const refreshClientIdentity = (client: ConnectedChatClient) => {
+    if (!client.accountId) return;
+    const store = readStore();
+    const acc = store.accounts.find((a) => a.id === client.accountId);
+    if (!acc) return;
+    const effectiveRole = getEffectiveRole(acc);
+    client.username = acc.username;
+    client.role = effectiveRole;
+    client.avatarId =
+      effectiveRole !== 'owner' && OWNER_AVATAR_SET.has(acc.progress.equippedAvatarId)
+        ? 'rookie-striker'
+        : acc.progress.equippedAvatarId;
+    client.ownedPasses = Array.isArray(acc.progress.ownedPasses)
+      ? acc.progress.ownedPasses.filter((id) => id in GAME_PASS_PRICES)
+      : [];
+    client.tags = getEffectiveTags(acc);
+  };
+
+  wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, authAccountId: string | null) => {
+    const client: ConnectedChatClient = {
+      ws,
+      clientId: `ws_${crypto.randomBytes(6).toString('hex')}`,
+      accountId: authAccountId,
+      username: 'GuestPlayer',
+      role: 'player',
+      avatarId: 'rookie-striker',
+      ownedPasses: [],
+      tags: [],
+      roomId: null,
+    };
+    refreshClientIdentity(client);
+    chatClients.add(client);
+
+    ws.on('message', (raw: RawData) => {
+      let data: Record<string, unknown>;
+      try {
+        data = JSON.parse(raw.toString()) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      if (data.type === 'chat:auth') {
+        const token = typeof data.token === 'string' ? data.token.trim() : '';
+        const verified = token ? verifyToken(token) : null;
+        if (verified) {
+          client.accountId = verified.sub;
+          refreshClientIdentity(client);
+          if (client.roomId) {
+            broadcastPresence(client.roomId);
+          }
+        }
+        return;
+      }
+
+      if (data.type === 'chat:join') {
+        const nextRoom =
+          typeof data.roomId === 'string' && data.roomId.trim().length > 0
+            ? data.roomId.trim().slice(0, 64)
+            : 'lobby';
+        const prevRoom = client.roomId;
+
+        if (client.accountId) {
+          refreshClientIdentity(client);
+        } else {
+          const guestRaw = typeof data.guestName === 'string' ? data.guestName.trim() : '';
+          const cleanGuest = guestRaw.replace(/[^a-zA-Z0-9_ .-]/g, '').slice(0, 20);
+          client.username = cleanGuest.length >= 2 ? cleanGuest : 'GuestPlayer';
+          client.role = 'player';
+          client.avatarId = 'rookie-striker';
+          client.ownedPasses = [];
+          client.tags = [];
+        }
+
+        client.roomId = nextRoom;
+        if (prevRoom && prevRoom !== nextRoom) {
+          broadcastPresence(prevRoom);
+        }
+        sendWsJson(ws, {
+          type: 'chat:history',
+          roomId: nextRoom,
+          messages: roomHistories.get(nextRoom) ?? [],
+        });
+        broadcastPresence(nextRoom);
+        return;
+      }
+
+      if (data.type === 'chat:send') {
+        if (!client.roomId) return;
+        const text = typeof data.text === 'string' ? data.text.trim().slice(0, 280) : '';
+        if (!text) return;
+
+        if (client.accountId) {
+          refreshClientIdentity(client);
+        }
+
+        // Allow owner /announce shortcut right inside game chat
+        if (client.role === 'owner' && client.accountId && text.startsWith('/announce ')) {
+          const announcementBody = text.slice('/announce '.length).trim();
+          if (announcementBody) {
+            const store = readStore();
+            const ownerAcc = store.accounts.find((a) => a.id === client.accountId);
+            if (ownerAcc && getEffectiveRole(ownerAcc) === 'owner') {
+              broadcastGlobalAnnouncement(ownerAcc, announcementBody);
+              return;
+            }
+          }
+        }
+
+        const msg: ChatMessageRecord = {
+          id: `msg_${crypto.randomBytes(6).toString('hex')}`,
+          roomId: client.roomId,
+          kind: 'chat',
+          senderId: client.accountId,
+          senderName: client.username,
+          senderRole: client.role,
+          avatarId: client.avatarId,
+          ownedPasses: client.ownedPasses,
+          senderTags: client.tags,
+          text,
+          createdAt: new Date().toISOString(),
+        };
+        appendAndBroadcastMessage(msg);
+      }
+    });
+
+    ws.on('close', () => {
+      const leftRoom = client.roomId;
+      chatClients.delete(client);
+      if (leftRoom) {
+        broadcastPresence(leftRoom);
+      }
+    });
+  });
+
+  httpServer.on('upgrade', (req, socket, head) => {
+    let pathname = '/';
+    try {
+      pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    } catch {
+      return;
+    }
+    if (pathname !== '/ws/chat') {
+      // Do not intercept Vite's internal WebSocket upgrades
+      return;
+    }
+
+    const token = getCookieFromHeader(req.headers.cookie, SESSION_COOKIE_NAME);
+    const verified = token ? verifyToken(token) : null;
+    const authAccountId = verified ? verified.sub : null;
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req, authAccountId);
+    });
+  });
 
   // Public status without leaking owner email
   app.get('/api/auth/status', (_req: Request, res: Response) => {
@@ -397,13 +1060,14 @@ async function startServer() {
       createdAt: new Date().toISOString(),
       incomingFriendRequests: [],
       outgoingFriendRequests: [],
-      progress: sanitizeProgress(body.initialProgress, {...DEFAULT_PROGRESS}),
+      progress: sanitizeProgress(body.initialProgress, {...DEFAULT_PROGRESS}, assignedRole, true),
     };
 
     store.accounts.push(newAccount);
     writeStore(store);
 
     const token = signToken(newAccount.id);
+    setSessionCookie(req, res, token);
     res.status(201).json({
       token,
       account: sanitizeAccountResponse(newAccount),
@@ -423,6 +1087,15 @@ async function startServer() {
     }
 
     const store = readStore();
+    if (store.accounts.length === 0) {
+      res.status(401).json({
+        error:
+          'No accounts are saved on this server yet. Click Create Account to register your account.',
+        noAccountsYet: true,
+      });
+      return;
+    }
+
     const account = store.accounts.find(
       (a) => a.usernameLower === identifier || (a.emailLower && a.emailLower === identifier)
     );
@@ -436,10 +1109,21 @@ async function startServer() {
     account.role = getEffectiveRole(account);
 
     const token = signToken(account.id);
+    setSessionCookie(req, res, token);
     res.json({
       token,
       account: sanitizeAccountResponse(account),
     });
+  });
+
+  // Explicit logout route (only clears session cookie when user presses Log Out)
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    if (!isSameOriginMutation(req)) {
+      res.status(403).json({error: 'Cross-origin request blocked.'});
+      return;
+    }
+    clearSessionCookie(req, res);
+    res.json({ok: true});
   });
 
   // Fetch authenticated account + saved progress
@@ -450,7 +1134,8 @@ async function startServer() {
       res.status(404).json({error: 'Account not found.'});
       return;
     }
-    res.json({account: sanitizeAccountResponse(account)});
+    const token = signToken(account.id);
+    res.json({token, account: sanitizeAccountResponse(account)});
   });
 
   // Save account progress & optional username update
@@ -487,13 +1172,94 @@ async function startServer() {
       account.usernameLower = nextLower;
     }
 
+    const effectiveRole = getEffectiveRole(account);
     if (body.progress) {
-      account.progress = sanitizeProgress(body.progress, account.progress);
+      account.progress = sanitizeProgress(body.progress, account.progress, effectiveRole);
     }
 
-    account.role = getEffectiveRole(account);
+    account.role = effectiveRole;
     store.accounts[idx] = account;
     writeStore(store);
+    pushAccountUpdated(account);
+    res.json({account: sanitizeAccountResponse(account)});
+  });
+
+  // Change password for authenticated account
+  app.post('/api/account/password', requireAuth, (req: AuthedRequest, res: Response) => {
+    const body = req.body as {currentPassword?: string; newPassword?: string};
+    const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+
+    if (!currentPassword || !newPassword) {
+      res.status(400).json({error: 'Enter both your current password and a new password.'});
+      return;
+    }
+    if (newPassword.length < 6 || newPassword.length > 100) {
+      res.status(400).json({error: 'New password must be between 6 and 100 characters.'});
+      return;
+    }
+
+    const store = readStore();
+    const idx = store.accounts.findIndex((a) => a.id === req.accountId);
+    if (idx === -1) {
+      res.status(404).json({error: 'Account not found.'});
+      return;
+    }
+
+    const account = store.accounts[idx];
+    if (!verifyPassword(currentPassword, account.salt, account.passwordHash)) {
+      res.status(401).json({error: 'Current password is incorrect.'});
+      return;
+    }
+
+    const nextSalt = crypto.randomBytes(16).toString('hex');
+    account.salt = nextSalt;
+    account.passwordHash = hashPassword(newPassword, nextSalt);
+    store.accounts[idx] = account;
+    writeStore(store);
+
+    const token = signToken(account.id);
+    setSessionCookie(req, res, token);
+    res.json({ok: true});
+  });
+
+  // Purchase a permanent Game Pass using Superbs (server-authoritative price & balance check)
+  app.post('/api/shop/purchase-pass', requireAuth, (req: AuthedRequest, res: Response) => {
+    const body = req.body as {passId?: string};
+    const passId = typeof body.passId === 'string' ? body.passId.trim() : '';
+    if (!(passId in GAME_PASS_PRICES)) {
+      res.status(400).json({error: 'Invalid Game Pass selected.'});
+      return;
+    }
+
+    const store = readStore();
+    const idx = store.accounts.findIndex((a) => a.id === req.accountId);
+    if (idx === -1) {
+      res.status(404).json({error: 'Account not found.'});
+      return;
+    }
+
+    const account = store.accounts[idx];
+    const owned = Array.isArray(account.progress.ownedPasses)
+      ? account.progress.ownedPasses
+      : [];
+    if (owned.includes(passId)) {
+      res.status(409).json({error: 'You already own this permanent Game Pass.'});
+      return;
+    }
+
+    const price = GAME_PASS_PRICES[passId];
+    if (account.progress.superbs < price) {
+      res.status(400).json({error: `You need ${price.toLocaleString()} Superbs for this Game Pass.`});
+      return;
+    }
+
+    account.progress.superbs -= price;
+    account.progress.ownedPasses = [...owned, passId];
+    store.accounts[idx] = account;
+    writeStore(store);
+    pushAccountUpdated(account);
+
     res.json({account: sanitizeAccountResponse(account)});
   });
 
@@ -503,11 +1269,13 @@ async function startServer() {
     const communityGames: StoredGame[] = [];
     for (const acc of store.accounts) {
       const creatorRole = getEffectiveRole(acc);
+      const creatorTags = getEffectiveTags(acc);
       for (const g of acc.progress.createdGames) {
         communityGames.push({
           ...g,
           creatorName: acc.username,
           creatorRole,
+          creatorTags,
         });
       }
     }
@@ -529,6 +1297,8 @@ async function startServer() {
         favoriteGenre: 'Simulation',
         favoriteGameIds: a.progress.favoriteGameIds,
         createdGames: a.progress.createdGames,
+        ownedPasses: Array.isArray(a.progress.ownedPasses) ? a.progress.ownedPasses : [],
+        tags: getEffectiveTags(a),
         friendsCount: a.progress.friends.length,
         role: getEffectiveRole(a),
       }));
@@ -553,6 +1323,8 @@ async function startServer() {
         favoriteGenre: 'Simulation',
         favoriteGameIds: acc.progress.favoriteGameIds,
         createdGames: acc.progress.createdGames,
+        ownedPasses: Array.isArray(acc.progress.ownedPasses) ? acc.progress.ownedPasses : [],
+        tags: getEffectiveTags(acc),
         friendsCount: acc.progress.friends.length,
         role: getEffectiveRole(acc),
       },
@@ -736,23 +1508,377 @@ async function startServer() {
     res.json({account: sanitizeAccountResponse(current)});
   });
 
+  // Owner-only: list all registered players and their inventories safely
+  app.get('/api/admin/players', requireAuth, requireOwner, (_req: AuthedRequest, res: Response) => {
+    const store = readStore();
+    const players = store.accounts.map((acc) => safeAdminPlayerSummary(acc));
+    res.json({players});
+  });
+
+  // Owner-only: execute admin grant or command (structured payload or slash command)
+  app.post('/api/admin/command', requireAuth, requireOwner, (req: AuthedRequest, res: Response) => {
+    const body = req.body as {
+      action?: string;
+      target?: string;
+      amount?: number;
+      passId?: string;
+      avatarId?: string;
+      weaponId?: string;
+      tagId?: string;
+      message?: string;
+      commandLine?: string;
+    };
+
+    const store = readStore();
+    const ownerAcc = store.accounts.find((a) => a.id === req.accountId);
+    if (!ownerAcc || getEffectiveRole(ownerAcc) !== 'owner') {
+      res.status(403).json({error: 'Owner authorization required.'});
+      return;
+    }
+
+    let action = typeof body.action === 'string' ? body.action.trim() : '';
+    let target = typeof body.target === 'string' ? body.target.trim() : '';
+    let amount = typeof body.amount === 'number' && Number.isFinite(body.amount) ? Math.floor(body.amount) : 0;
+    let passId = typeof body.passId === 'string' ? body.passId.trim().toLowerCase() : '';
+    let avatarId = typeof body.avatarId === 'string' ? body.avatarId.trim().toLowerCase() : '';
+    let weaponId = typeof body.weaponId === 'string' ? body.weaponId.trim().toLowerCase() : '';
+    let tagId = typeof body.tagId === 'string' ? body.tagId.trim() : '';
+    let message = typeof body.message === 'string' ? body.message.trim() : '';
+
+    // Parse slash command line if provided
+    if (typeof body.commandLine === 'string' && body.commandLine.trim().length > 0) {
+      const rawLine = body.commandLine.trim();
+      const tokens: string[] = [];
+      const tokenRegex = /"([^"]+)"|(\S+)/g;
+      let match: RegExpExecArray | null = tokenRegex.exec(rawLine);
+      while (match) {
+        tokens.push(match[1] ?? match[2]);
+        match = tokenRegex.exec(rawLine);
+      }
+      const cmd = (tokens[0] || '').toLowerCase();
+
+      if (cmd === '/announce' || cmd === 'announce') {
+        action = 'announce';
+        message = tokens.slice(1).join(' ').trim();
+      } else if (cmd === '/clearchat' || cmd === 'clearchat') {
+        action = 'clear_chat';
+      } else if (cmd === '/set' || cmd === 'set') {
+        const sub = (tokens[1] || '').toLowerCase();
+        target = tokens[2] || '';
+        const parsedNum = Number(tokens[3]);
+        if (sub === 'superbs' && target && Number.isFinite(parsedNum)) {
+          action = 'set_superbs';
+          amount = Math.floor(parsedNum);
+        } else {
+          res.status(400).json({error: 'Usage: /set superbs <player|@all> <amount>'});
+          return;
+        }
+      } else if (cmd === '/remove' || cmd === 'remove') {
+        const sub = (tokens[1] || '').toLowerCase();
+        target = tokens[2] || '';
+        if (sub === 'tag') {
+          action = 'remove_tag';
+          tagId = tokens.slice(3).join(' ').trim();
+        } else {
+          res.status(400).json({error: 'Usage: /remove tag <player|@all> <tag|all>'});
+          return;
+        }
+      } else if (cmd === '/give' || cmd === 'give') {
+        const sub = (tokens[1] || '').toLowerCase();
+        target = tokens[2] || '';
+        const arg3 = (tokens[3] || '').toLowerCase();
+        if (sub === 'superbs') {
+          action = 'give_superbs';
+          amount = Number.isFinite(Number(tokens[3])) ? Math.floor(Number(tokens[3])) : NaN;
+        } else if (sub === 'cash') {
+          action = 'give_cash';
+          amount = Number.isFinite(Number(tokens[3])) ? Math.floor(Number(tokens[3])) : NaN;
+        } else if (sub === 'pass') {
+          action = 'give_pass';
+          passId = arg3;
+        } else if (sub === 'avatar') {
+          action = 'give_avatar';
+          avatarId = arg3;
+        } else if (sub === 'weapon') {
+          action = 'give_weapon';
+          weaponId = arg3;
+        } else if (sub === 'tag') {
+          action = 'give_tag';
+          tagId = tokens.slice(3).join(' ').trim();
+        } else if (sub === 'verified') {
+          action = 'give_tag';
+          tagId = 'verified';
+        } else if (sub === 'all' || sub === 'everything') {
+          action = 'give_everything';
+        } else {
+          res.status(400).json({
+            error:
+              'Unknown /give item. Try superbs, pass, avatar, cash, weapon, tag, verified, or all.',
+          });
+          return;
+        }
+      } else {
+        res.status(400).json({
+          error: 'Unknown command. Use /give, /remove tag, /set superbs, /announce, or /clearchat.',
+        });
+        return;
+      }
+    }
+
+    if (action === 'announce') {
+      if (!message) {
+        res.status(400).json({error: 'Announcement text cannot be empty.'});
+        return;
+      }
+      broadcastGlobalAnnouncement(ownerAcc, message);
+      res.json({
+        ok: true,
+        summary: `Broadcasted Owner announcement to all active game chats: "${message.slice(0, 120)}"`,
+        players: store.accounts.map((a) => safeAdminPlayerSummary(a)),
+      });
+      return;
+    }
+
+    if (action === 'clear_chat') {
+      clearAllChats();
+      res.json({
+        ok: true,
+        summary: 'Cleared all game chat rooms.',
+        players: store.accounts.map((a) => safeAdminPlayerSummary(a)),
+      });
+      return;
+    }
+
+    // Resolve target account(s)
+    const normalizedTarget = target.toLowerCase();
+    const isAllTargets =
+      normalizedTarget === '@all' || normalizedTarget === 'all' || normalizedTarget === '@everyone';
+
+    const targetAccounts = isAllTargets
+      ? store.accounts
+      : store.accounts.filter(
+          (a) => a.id === target || a.usernameLower === normalizedTarget
+        );
+
+    if (targetAccounts.length === 0) {
+      res.status(404).json({
+        error: `No registered player found matching "${target || '(empty)'}".`,
+      });
+      return;
+    }
+
+    const passAliases: Record<string, string> = {
+      vip: 'vip-pass',
+      'vip-pass': 'vip-pass',
+      premium: 'premium-pass',
+      'premium-pass': 'premium-pass',
+      super: 'super-pass',
+      'super-pass': 'super-pass',
+      all: 'all',
+    };
+
+    const normalizePass = (rawPass: string) => passAliases[rawPass] ?? '';
+
+    let summary = '';
+
+    if (action === 'give_superbs') {
+      if (!Number.isFinite(amount) || amount <= 0 || amount > 1_000_000) {
+        res.status(400).json({error: 'Enter a Superbs amount between 1 and 1,000,000.'});
+        return;
+      }
+      for (const acc of targetAccounts) {
+        acc.progress.superbs = Math.min(10_000_000, acc.progress.superbs + amount);
+      }
+      summary = `Gave +${amount.toLocaleString()} Superbs to ${isAllTargets ? `all ${targetAccounts.length} players` : targetAccounts[0].username}.`;
+    } else if (action === 'set_superbs') {
+      if (!Number.isFinite(amount) || amount < 0 || amount > 10_000_000) {
+        res.status(400).json({error: 'Superbs balance must be between 0 and 10,000,000.'});
+        return;
+      }
+      for (const acc of targetAccounts) {
+        acc.progress.superbs = amount;
+      }
+      summary = `Set Superbs balance to ${amount.toLocaleString()} for ${isAllTargets ? `all ${targetAccounts.length} players` : targetAccounts[0].username}.`;
+    } else if (action === 'give_pass') {
+      const normalizedPass = normalizePass(passId);
+      if (!normalizedPass) {
+        res.status(400).json({error: 'Choose vip-pass, premium-pass, super-pass, or all.'});
+        return;
+      }
+      const passesToGrant =
+        normalizedPass === 'all' ? Object.keys(GAME_PASS_PRICES) : [normalizedPass];
+      for (const acc of targetAccounts) {
+        const current = Array.isArray(acc.progress.ownedPasses) ? acc.progress.ownedPasses : [];
+        acc.progress.ownedPasses = Array.from(new Set([...current, ...passesToGrant]));
+      }
+      summary = `Granted ${normalizedPass === 'all' ? 'ALL permanent Game Passes' : normalizedPass} to ${isAllTargets ? `all ${targetAccounts.length} players` : targetAccounts[0].username}.`;
+    } else if (action === 'give_avatar') {
+      const isAllAvatars = avatarId === 'all';
+      const validShop = (SHOP_AVATAR_IDS as readonly string[]).includes(avatarId);
+      if (!isAllAvatars && !validShop) {
+        res.status(400).json({
+          error: `Unknown avatar "${avatarId}". Valid avatars: ${SHOP_AVATAR_IDS.join(', ')}, or all.`,
+        });
+        return;
+      }
+      const toGrant = isAllAvatars ? [...SHOP_AVATAR_IDS] : [avatarId];
+      for (const acc of targetAccounts) {
+        const role = getEffectiveRole(acc);
+        const current = Array.isArray(acc.progress.unlockedAvatarIds)
+          ? acc.progress.unlockedAvatarIds
+          : ['rookie-striker'];
+        const merged = Array.from(new Set([...current, ...toGrant])).filter(
+          (id) => role === 'owner' || !OWNER_AVATAR_SET.has(id)
+        );
+        acc.progress.unlockedAvatarIds = merged;
+      }
+      summary = `Unlocked ${isAllAvatars ? 'all Shop Avatars' : avatarId} for ${isAllTargets ? `all ${targetAccounts.length} players` : targetAccounts[0].username}.`;
+    } else if (action === 'give_cash') {
+      if (!Number.isFinite(amount) || amount <= 0 || amount > 1_000_000) {
+        res.status(400).json({error: 'Enter Shootout cash between $1 and $1,000,000.'});
+        return;
+      }
+      for (const acc of targetAccounts) {
+        acc.progress.shootoutCash = Math.min(10_000_000, acc.progress.shootoutCash + amount);
+      }
+      summary = `Gave +$${amount.toLocaleString()} Shootout cash to ${isAllTargets ? `all ${targetAccounts.length} players` : targetAccounts[0].username}.`;
+    } else if (action === 'give_weapon') {
+      const isAllWeapons = weaponId === 'all';
+      const validWeapon = (SHOOTOUT_WEAPON_IDS as readonly string[]).includes(weaponId);
+      if (!isAllWeapons && !validWeapon) {
+        res.status(400).json({
+          error: `Unknown weapon "${weaponId}". Valid weapons: ${SHOOTOUT_WEAPON_IDS.join(', ')}, or all.`,
+        });
+        return;
+      }
+      const weaponsToGrant = isAllWeapons ? [...SHOOTOUT_WEAPON_IDS] : [weaponId];
+      for (const acc of targetAccounts) {
+        const current = Array.isArray(acc.progress.shootoutOwnedWeapons)
+          ? acc.progress.shootoutOwnedWeapons
+          : ['pistol'];
+        acc.progress.shootoutOwnedWeapons = Array.from(new Set([...current, ...weaponsToGrant]));
+      }
+      summary = `Unlocked ${isAllWeapons ? 'all Shootout weapons' : weaponId} for ${isAllTargets ? `all ${targetAccounts.length} players` : targetAccounts[0].username}.`;
+    } else if (action === 'give_tag') {
+      const normalizedTag = normalizeTagInput(tagId);
+      if (!normalizedTag) {
+        res.status(400).json({
+          error:
+            'Invalid tag. Use verified, admin, mod, vip-star, pro, tester, og, or a 2-18 char custom tag (letters/numbers/spaces/_/-). "owner" is reserved.',
+        });
+        return;
+      }
+      for (const acc of targetAccounts) {
+        const current = getEffectiveTags(acc);
+        const alreadyHas = current.some((t) => t.toLowerCase() === normalizedTag.toLowerCase());
+        if (!alreadyHas) {
+          acc.progress.tags = [...current, normalizedTag].slice(0, 12);
+        } else {
+          acc.progress.tags = current;
+        }
+      }
+      summary = `Gave tag "${normalizedTag}" to ${isAllTargets ? `all ${targetAccounts.length} players` : targetAccounts[0].username}.`;
+    } else if (action === 'remove_tag') {
+      const rawTag = tagId.trim().toLowerCase();
+      if (!rawTag) {
+        res.status(400).json({error: 'Specify a tag name to remove, or "all".'});
+        return;
+      }
+      if (rawTag === 'all') {
+        for (const acc of targetAccounts) {
+          const role = getEffectiveRole(acc);
+          acc.progress.tags = role === 'owner' ? ['verified'] : [];
+        }
+        summary = `Cleared custom tags from ${isAllTargets ? `all ${targetAccounts.length} players` : targetAccounts[0].username}.`;
+      } else {
+        const normalizedRemove = normalizeTagInput(tagId) ?? tagId.trim();
+        const removeLower = normalizedRemove.toLowerCase();
+        for (const acc of targetAccounts) {
+          const role = getEffectiveRole(acc);
+          const filtered = getEffectiveTags(acc).filter((t) => {
+            if (role === 'owner' && t === 'verified') return true;
+            return t.toLowerCase() !== removeLower;
+          });
+          acc.progress.tags = filtered;
+        }
+        summary = `Removed tag "${normalizedRemove}" from ${isAllTargets ? `all ${targetAccounts.length} players` : targetAccounts[0].username}.`;
+      }
+    } else if (action === 'give_everything') {
+      const bonusSuperbs = 25000;
+      const bonusCash = 25000;
+      const allPasses = Object.keys(GAME_PASS_PRICES);
+      for (const acc of targetAccounts) {
+        const role = getEffectiveRole(acc);
+        acc.progress.superbs = Math.min(10_000_000, acc.progress.superbs + bonusSuperbs);
+        acc.progress.ownedPasses = Array.from(
+          new Set([...(acc.progress.ownedPasses ?? []), ...allPasses])
+        );
+        const currentTags = getEffectiveTags(acc);
+        if (!currentTags.includes('verified')) {
+          acc.progress.tags = ['verified', ...currentTags].slice(0, 12);
+        }
+        const mergedAvatars = Array.from(
+          new Set([...(acc.progress.unlockedAvatarIds ?? ['rookie-striker']), ...SHOP_AVATAR_IDS])
+        ).filter((id) => role === 'owner' || !OWNER_AVATAR_SET.has(id));
+        if (role === 'owner') {
+          for (const ownerAvatarId of OWNER_AVATAR_IDS) {
+            if (!mergedAvatars.includes(ownerAvatarId)) mergedAvatars.push(ownerAvatarId);
+          }
+        }
+        acc.progress.unlockedAvatarIds = mergedAvatars;
+        acc.progress.shootoutCash = Math.min(10_000_000, acc.progress.shootoutCash + bonusCash);
+        acc.progress.shootoutOwnedWeapons = Array.from(
+          new Set([...(acc.progress.shootoutOwnedWeapons ?? ['pistol']), ...SHOOTOUT_WEAPON_IDS])
+        );
+      }
+      summary = `Granted the Everything Pack (+25k Superbs, Verified Tag, All Passes, All Shop Avatars, +$25k Cash, All Weapons) to ${isAllTargets ? `all ${targetAccounts.length} players` : targetAccounts[0].username}!`;
+    } else {
+      res.status(400).json({error: 'Unsupported admin command.'});
+      return;
+    }
+
+    writeStore(store);
+
+    for (const acc of targetAccounts) {
+      pushAccountUpdated(acc);
+    }
+
+    const refreshedOwner = store.accounts.find((a) => a.id === ownerAcc.id);
+    res.json({
+      ok: true,
+      summary,
+      affectedCount: targetAccounts.length,
+      players: store.accounts.map((a) => safeAdminPlayerSummary(a)),
+      ownerAccount: refreshedOwner ? sanitizeAccountResponse(refreshedOwner) : undefined,
+    });
+  });
+
+  const isProduction =
+    process.env.NODE_ENV === 'production' ||
+    process.argv.includes('--prod') ||
+    !fs.existsSync(path.resolve(__dirname, 'node_modules/vite'));
+
   // Mount Vite middleware in development or serve built dist/ in production
-  if (process.env.NODE_ENV !== 'production') {
+  if (!isProduction) {
     const {createServer: createViteServer} = await import('vite');
     const vite = await createViteServer({
-      server: {middlewareMode: true},
+      server: {middlewareMode: true, hmr: {server: httpServer}},
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.get('*', (req: Request, res: Response) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({error: 'Not found.'});
+        return;
+      }
       res.sendFile(path.resolve(distDir, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`SuperStudios server listening on port ${PORT}`);
   });
 }

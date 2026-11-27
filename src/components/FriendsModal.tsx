@@ -21,6 +21,8 @@ import {
 } from '../data/playerProfile';
 import {AvatarPortrait} from './AvatarPortrait';
 import {OwnerTag} from './OwnerTag';
+import {PassBadges} from './PassBadges';
+import {PlayerTags} from './PlayerTags';
 
 interface FriendsModalProps {
   open: boolean;
@@ -379,6 +381,8 @@ export function FriendsModal({
                         {selectedUser.username}
                       </h3>
                       {selectedUser.role === 'owner' && <OwnerTag />}
+                      <PlayerTags tags={selectedUser.tags} />
+                      <PassBadges ownedPasses={selectedUser.ownedPasses} />
                     </div>
                     <p className="mt-1 text-xs text-slate-400">
                       Avatar: {getAvatarById(selectedUser.avatarId).name}
@@ -523,17 +527,19 @@ export function FriendsModal({
                               bio: req.bio,
                               favoriteGenre: 'Simulation',
                               role: req.role,
+                              tags: req.tags,
                             })
                           }
                           className="flex items-center gap-3 text-left min-w-0 cursor-pointer group"
                         >
                           <AvatarPortrait avatarId={req.avatarId} size="sm" />
                           <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <span className="text-sm font-semibold text-white group-hover:text-blue-300 truncate">
                                 {req.username}
                               </span>
                               {req.role === 'owner' && <OwnerTag compact />}
+                              <PlayerTags tags={req.tags} compact />
                             </div>
                             <p className="text-xs text-slate-400 truncate">Click to check profile</p>
                           </div>
@@ -589,11 +595,13 @@ export function FriendsModal({
                         >
                           <AvatarPortrait avatarId={user.avatarId} size="sm" />
                           <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <span className="text-sm font-semibold text-white group-hover:text-blue-300 truncate">
                                 {user.username}
                               </span>
                               {user.role === 'owner' && <OwnerTag compact />}
+                              <PlayerTags tags={user.tags} compact />
+                              <PassBadges ownedPasses={user.ownedPasses} compact />
                             </div>
                             <p className="text-xs text-slate-400 truncate">
                               {user.bio || 'SuperStudios player'}
@@ -631,12 +639,13 @@ export function FriendsModal({
                             key={req.id}
                             className="p-2.5 rounded-lg border border-slate-800 bg-[#090d1b] flex items-center justify-between gap-2"
                           >
-                            <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
                               <AvatarPortrait avatarId={req.avatarId} size="sm" />
                               <span className="text-xs font-semibold text-white truncate">
                                 {req.username}
                               </span>
                               {req.role === 'owner' && <OwnerTag compact />}
+                              <PlayerTags tags={req.tags} compact />
                             </div>
                             <button
                               type="button"
@@ -669,11 +678,12 @@ export function FriendsModal({
                             >
                               <AvatarPortrait avatarId={friend.avatarId} size="sm" />
                               <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="text-xs font-semibold text-white group-hover:text-blue-300 truncate">
                                     {friend.username}
                                   </span>
                                   {friend.role === 'owner' && <OwnerTag compact />}
+                                  <PlayerTags tags={friend.tags} compact />
                                 </div>
                                 <p className="text-[11px] text-slate-400 truncate">View profile</p>
                               </div>

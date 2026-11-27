@@ -1,5 +1,5 @@
 import {useEffect, useState} from 'react';
-import {Coins, Heart, LogIn, LogOut, Sparkles, UserPlus, Users, X} from 'lucide-react';
+import {Coins, Eye, EyeOff, Heart, Lock, LogIn, LogOut, Sparkles, Store, UserPlus, Users, X} from 'lucide-react';
 import type {StudioGame} from '../data/games';
 import {
   getAvatarById,
@@ -7,6 +7,8 @@ import {
 } from '../data/playerProfile';
 import {AvatarPortrait} from './AvatarPortrait';
 import {OwnerTag} from './OwnerTag';
+import {PassBadges} from './PassBadges';
+import {PlayerTags} from './PlayerTags';
 
 interface ProfileModalProps {
   open: boolean;
@@ -14,10 +16,12 @@ interface ProfileModalProps {
   profile: PlayerProfile;
   games: StudioGame[];
   isLoggedIn: boolean;
+  authToken?: string | null;
   saveError?: string;
   onUpdateProfile: (patch: Partial<PlayerProfile>) => Promise<boolean> | void;
   onRemoveFriend: (friendId: string) => Promise<void>;
   onOpenAvatarShop: () => void;
+  onOpenSuperbsShop: () => void;
   onOpenFriends: () => void;
   onOpenAuth: () => void;
   onLogout: () => void;
@@ -29,10 +33,12 @@ export function ProfileModal({
   profile,
   games,
   isLoggedIn,
+  authToken,
   saveError,
   onUpdateProfile,
   onRemoveFriend,
   onOpenAvatarShop,
+  onOpenSuperbsShop,
   onOpenFriends,
   onOpenAuth,
   onLogout,
@@ -41,11 +47,27 @@ export function ProfileModal({
   const [bioInput, setBioInput] = useState(profile.bio);
   const [savedNotice, setSavedNotice] = useState(false);
 
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showCurrentPw, setShowCurrentPw] = useState(false);
+  const [showNewPw, setShowNewPw] = useState(false);
+  const [pwLoading, setPwLoading] = useState(false);
+  const [pwError, setPwError] = useState('');
+  const [pwSuccess, setPwSuccess] = useState('');
+
   useEffect(() => {
     if (open) {
       setUsernameInput(profile.username);
       setBioInput(profile.bio);
       setSavedNotice(false);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setShowCurrentPw(false);
+      setShowNewPw(false);
+      setPwError('');
+      setPwSuccess('');
     }
   }, [open, profile.username, profile.bio]);
 
@@ -83,6 +105,57 @@ export function ProfileModal({
     onUpdateProfile({favoriteGameIds: next});
   };
 
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwError('');
+    setPwSuccess('');
+
+    if (!currentPassword || !newPassword) {
+      setPwError('Enter your current password and new password.');
+      return;
+    }
+    if (newPassword.length < 6 || newPassword.length > 100) {
+      setPwError('New password must be at least 6 characters.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPwError('New passwords do not match.');
+      return;
+    }
+
+    setPwLoading(true);
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'SuperStudios',
+      };
+      if (authToken) {
+        headers.Authorization = `Bearer ${authToken}`;
+      }
+      const res = await fetch('/api/account/password', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({currentPassword, newPassword}),
+      });
+      const data = (await res.json()) as {error?: string; ok?: boolean};
+      if (!res.ok || !data.ok) {
+        setPwError(data.error || 'Could not update password.');
+        return;
+      }
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setShowCurrentPw(false);
+      setShowNewPw(false);
+      setPwSuccess('Password updated successfully!');
+    } catch {
+      setPwError('Network error while updating password.');
+    } finally {
+      setPwLoading(false);
+    }
+  };
+
   return (
     <div
       role="dialog"
@@ -97,12 +170,13 @@ export function ProfileModal({
       >
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-800/90 bg-[#0a0f1f] flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <Users className="w-5 h-5 text-blue-400" aria-hidden="true" />
             <h2 id="profile-modal-title" className="font-display text-xl font-bold text-white">
               Player Profile
             </h2>
             {profile.role === 'owner' && <OwnerTag />}
+            <PlayerTags tags={profile.tags} />
           </div>
 
           <div className="flex items-center gap-2.5">
@@ -175,19 +249,34 @@ export function ProfileModal({
                   {profile.username}
                 </p>
                 {profile.role === 'owner' && <OwnerTag compact />}
+                <PlayerTags tags={profile.tags} compact />
+                <PassBadges ownedPasses={profile.ownedPasses} compact />
               </div>
               <p className="mt-0.5 text-xs text-slate-400">{equippedAvatar.name}</p>
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenAvatarShop();
-                }}
-                className="mt-4 w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-700 hover:border-blue-500 text-slate-200 hover:text-white text-xs font-semibold transition-colors cursor-pointer"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-blue-400" aria-hidden="true" />
-                <span>Change Avatar</span>
-              </button>
+              <div className="mt-4 w-full space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenAvatarShop();
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-700 hover:border-blue-500 text-slate-200 hover:text-white text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-blue-400" aria-hidden="true" />
+                  <span>Change Avatar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenSuperbsShop();
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:border-amber-400 text-amber-200 hover:text-white text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <Store className="w-3.5 h-3.5 text-amber-300" aria-hidden="true" />
+                  <span>Superbs Shop</span>
+                </button>
+              </div>
             </div>
 
             <div className="md:col-span-8 space-y-4">
@@ -233,6 +322,107 @@ export function ProfileModal({
               </div>
             </div>
           </form>
+
+          {isLoggedIn && (
+            <form
+              onSubmit={handleChangePassword}
+              className="pt-6 border-t border-slate-800/80 space-y-4"
+            >
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-blue-400" aria-hidden="true" />
+                <h3 className="font-display text-base font-bold text-white">
+                  Change Password
+                </h3>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label htmlFor="profile-cur-pw" className="block text-xs font-semibold text-slate-300 mb-1.5">
+                    Current Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="profile-cur-pw"
+                      type={showCurrentPw ? 'text' : 'password'}
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      placeholder="Current password"
+                      className="w-full pl-3.5 pr-10 py-2 rounded-lg border border-slate-700/90 bg-[#080c1a] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCurrentPw((p) => !p)}
+                      aria-label={showCurrentPw ? 'Hide current password' : 'Show current password'}
+                      aria-pressed={showCurrentPw}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      {showCurrentPw ? (
+                        <EyeOff className="w-4 h-4" aria-hidden="true" />
+                      ) : (
+                        <Eye className="w-4 h-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="profile-new-pw" className="block text-xs font-semibold text-slate-300 mb-1.5">
+                    New Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="profile-new-pw"
+                      type={showNewPw ? 'text' : 'password'}
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="At least 6 characters"
+                      className="w-full pl-3.5 pr-10 py-2 rounded-lg border border-slate-700/90 bg-[#080c1a] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewPw((p) => !p)}
+                      aria-label={showNewPw ? 'Hide new password' : 'Show new password'}
+                      aria-pressed={showNewPw}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      {showNewPw ? (
+                        <EyeOff className="w-4 h-4" aria-hidden="true" />
+                      ) : (
+                        <Eye className="w-4 h-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="profile-confirm-pw" className="block text-xs font-semibold text-slate-300 mb-1.5">
+                    Confirm New Password
+                  </label>
+                  <input
+                    id="profile-confirm-pw"
+                    type={showNewPw ? 'text' : 'password'}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Repeat new password"
+                    className="w-full px-3.5 py-2 rounded-lg border border-slate-700/90 bg-[#080c1a] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <span className={`text-xs ${pwError ? 'text-rose-400' : 'text-emerald-300'}`}>
+                  {pwError || pwSuccess}
+                </span>
+                <button
+                  type="submit"
+                  disabled={pwLoading}
+                  className="px-4 py-2 rounded-lg border border-blue-500/50 bg-blue-600/20 hover:bg-blue-600 text-blue-100 hover:text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {pwLoading ? 'Updating...' : 'Update Password'}
+                </button>
+              </div>
+            </form>
+          )}
 
           {/* Favourite Games Selector */}
           <div className="pt-6 border-t border-slate-800/80">
@@ -323,11 +513,12 @@ export function ProfileModal({
                     <div className="flex items-center gap-3 min-w-0">
                       <AvatarPortrait avatarId={friend.avatarId} size="sm" />
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <p className="text-sm font-semibold text-white truncate">
                             {friend.username}
                           </p>
                           {friend.role === 'owner' && <OwnerTag compact />}
+                          <PlayerTags tags={friend.tags} compact />
                         </div>
                         <p className="text-xs text-slate-400 truncate">{friend.bio}</p>
                       </div>

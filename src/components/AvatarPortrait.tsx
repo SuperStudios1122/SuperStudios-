@@ -22,7 +22,11 @@ export function AvatarPortrait({
 
   return (
     <div
-      className={`${SIZE_CLASSES[size]} rounded-xl overflow-hidden border border-slate-700/90 bg-[#080d1d] shrink-0 flex items-center justify-center ${className}`}
+      className={`${SIZE_CLASSES[size]} rounded-xl overflow-hidden shrink-0 flex items-center justify-center ${
+        avatar.ownerOnly
+          ? 'border border-amber-400/80 bg-[#120d05] shadow-[0_0_16px_rgba(245,158,11,0.22)]'
+          : 'border border-slate-700/90 bg-[#080d1d]'
+      } ${className}`}
       aria-label={`${avatar.name} avatar`}
     >
       <svg viewBox="0 0 100 100" className="w-full h-full block">
@@ -85,6 +89,56 @@ export function AvatarPortrait({
             fill={avatar.secondaryColor}
           />
         )}
+        {avatar.crestStyle === 'sovereign' && (
+          <g>
+            <circle
+              cx="50"
+              cy="45"
+              r="34"
+              fill="none"
+              stroke="#fbbf24"
+              strokeOpacity="0.32"
+              strokeWidth="1.5"
+              strokeDasharray="4 3"
+            />
+            <polygon
+              points="31,24 35,8 43,17 50,5 57,17 65,8 69,24"
+              fill="#f59e0b"
+              stroke="#fef08a"
+              strokeWidth="1.6"
+              strokeLinejoin="round"
+            />
+            <circle cx="50" cy="17" r="2.2" fill="#ffffff" />
+            <circle cx="38" cy="19" r="1.6" fill="#fef08a" />
+            <circle cx="62" cy="19" r="1.6" fill="#fef08a" />
+          </g>
+        )}
+        {avatar.crestStyle === 'apex' && (
+          <g>
+            {/* Radiant obsidian-crimson wing blades */}
+            <polygon
+              points="28,44 8,22 14,12 32,26"
+              fill="#e11d48"
+              stroke="#fde047"
+              strokeWidth="1.6"
+              strokeLinejoin="round"
+            />
+            <polygon
+              points="72,44 92,22 86,12 68,26"
+              fill="#e11d48"
+              stroke="#fde047"
+              strokeWidth="1.6"
+              strokeLinejoin="round"
+            />
+            {/* Floating apex diamond sigil */}
+            <polygon
+              points="50,4 58,14 50,23 42,14"
+              fill="#fde047"
+              stroke="#ffffff"
+              strokeWidth="1.4"
+            />
+          </g>
+        )}
 
         {/* Helmet Base */}
         <rect
@@ -144,6 +198,15 @@ export function AvatarPortrait({
             points="32,38 40,42 50,36 60,42 68,38 64,49 36,49"
             fill={avatar.secondaryColor}
           />
+        )}
+        {avatar.visorStyle === 'apex' && (
+          <g>
+            <polygon
+              points="31,37 50,43 69,37 64,49 50,46 36,49"
+              fill={avatar.secondaryColor}
+            />
+            <polygon points="46,35 54,35 50,41" fill="#f43f5e" />
+          </g>
         )}
 
         {/* Chin vent */}

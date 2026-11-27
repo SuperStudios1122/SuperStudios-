@@ -4,12 +4,15 @@ import type {GameTheme, StudioGame} from '../data/games';
 import {soundFx} from '../utils/soundFx';
 import {ShootoutGame} from './ShootoutGame';
 import {StarlightDriftGame} from './StarlightDriftGame';
+import {SuperDoomGame} from './SuperDoomGame';
 
 interface CustomExperiencePlayerProps {
   game: StudioGame;
   playerUsername?: string;
   playerAvatarId?: string;
   playerRole?: 'owner' | 'player';
+  playerTags?: string[];
+  ownedPasses?: string[];
   shootoutCash?: number;
   shootoutOwnedWeapons?: string[];
   shootoutEquippedWeapon?: string;
@@ -29,6 +32,8 @@ export function CustomExperiencePlayer({
   playerUsername,
   playerAvatarId,
   playerRole,
+  playerTags,
+  ownedPasses,
   shootoutCash,
   shootoutOwnedWeapons,
   shootoutEquippedWeapon,
@@ -41,10 +46,23 @@ export function CustomExperiencePlayer({
         playerUsername={playerUsername}
         playerAvatarId={playerAvatarId}
         playerRole={playerRole}
+        playerTags={playerTags}
+        ownedPasses={ownedPasses}
         initialCash={shootoutCash}
         initialOwnedWeapons={shootoutOwnedWeapons}
         initialEquippedWeapon={shootoutEquippedWeapon}
         onSaveShootoutState={onSaveShootoutState}
+        onEarnSuperbs={onEarnSuperbs}
+      />
+    );
+  }
+  if (game.id === 'super-doom') {
+    return (
+      <SuperDoomGame
+        playerUsername={playerUsername}
+        playerRole={playerRole}
+        playerTags={playerTags}
+        ownedPasses={ownedPasses}
         onEarnSuperbs={onEarnSuperbs}
       />
     );
@@ -321,13 +339,28 @@ function HorrorExperience({game}: {game: StudioGame}) {
   }, [config.pace]);
 
   useEffect(() => {
+    const isTypingTarget = (target: EventTarget | null): boolean => {
+      const el = target as HTMLElement | null;
+      return Boolean(
+        el &&
+          (el.tagName === 'INPUT' ||
+            el.tagName === 'TEXTAREA' ||
+            el.tagName === 'SELECT' ||
+            el.isContentEditable)
+      );
+    };
+
     const down = (e: KeyboardEvent) => {
+      if (isTypingTarget(e.target)) return;
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key) && stateRef.current === 'PLAYING') {
         e.preventDefault();
       }
       simRef.current.keys.add(e.key.toLowerCase());
     };
-    const up = (e: KeyboardEvent) => simRef.current.keys.delete(e.key.toLowerCase());
+    const up = (e: KeyboardEvent) => {
+      if (isTypingTarget(e.target)) return;
+      simRef.current.keys.delete(e.key.toLowerCase());
+    };
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
     return () => {

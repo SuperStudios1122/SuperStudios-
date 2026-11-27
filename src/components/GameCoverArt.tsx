@@ -1,9 +1,58 @@
 interface GameCoverArtProps {
-  variant: 'tycoon' | 'horror' | 'simulation' | 'roleplay' | 'shootout';
+  variant: 'tycoon' | 'horror' | 'simulation' | 'roleplay' | 'shootout' | 'doom';
   title: string;
 }
 
 export function GameCoverArt({variant, title}: GameCoverArtProps) {
+  if (variant === 'doom') {
+    return (
+      <div
+        role="img"
+        aria-label={`${title} artwork`}
+        className="relative w-full aspect-[16/10] overflow-hidden bg-[#12070c] border-b border-slate-800/80"
+      >
+        <svg viewBox="0 0 640 400" className="w-full h-full block" preserveAspectRatio="xMidYMid slice">
+          <defs>
+            <radialGradient id="doom-glow" cx="50%" cy="46%" r="55%">
+              <stop offset="0%" stopColor="#ef4444" stopOpacity="0.48" />
+              <stop offset="55%" stopColor="#7f1d1d" stopOpacity="0.22" />
+              <stop offset="100%" stopColor="#09060b" stopOpacity="0" />
+            </radialGradient>
+          </defs>
+          <rect width="640" height="400" fill="#0d060a" />
+          <rect width="640" height="400" fill="url(#doom-glow)" />
+          {/* 1st-person corridor walls */}
+          <polygon points="0,0 205,115 205,285 0,400" fill="#1b1118" stroke="#4c1d2b" strokeWidth="2" />
+          <polygon points="640,0 435,115 435,285 640,400" fill="#1b1118" stroke="#4c1d2b" strokeWidth="2" />
+          <rect x="205" y="115" width="230" height="170" fill="#140910" stroke="#7f1d1d" strokeWidth="2" />
+          {/* Glowing Hell Portal */}
+          <ellipse cx="320" cy="196" rx="52" ry="64" fill="#991b1b" fillOpacity="0.45" stroke="#f87171" strokeWidth="2.5" />
+          {/* Demon Silhouette inside corridor */}
+          <polygon points="292,245 304,175 320,162 336,175 348,245" fill="#2a0a12" stroke="#fb7185" strokeWidth="2" />
+          <polygon points="303,172 292,150 310,164" fill="#fb7185" />
+          <polygon points="337,172 348,150 330,164" fill="#fb7185" />
+          <circle cx="312" cy="182" r="3" fill="#fde047" />
+          <circle cx="328" cy="182" r="3" fill="#fde047" />
+          {/* 1st-person Crosshair */}
+          <g transform="translate(320 200)" stroke="#fde047" strokeWidth="2" fill="none">
+            <circle r="14" strokeOpacity="0.85" />
+            <line x1="-22" y1="0" x2="-9" y2="0" />
+            <line x1="9" y1="0" x2="22" y2="0" />
+            <line x1="0" y1="-22" x2="0" y2="-9" />
+            <line x1="0" y1="9" x2="0" y2="22" />
+          </g>
+          {/* 1st-person Dual Shotgun Barrels at bottom */}
+          <g>
+            <polygon points="274,400 296,305 316,305 310,400" fill="#1e293b" stroke="#94a3b8" strokeWidth="2" />
+            <polygon points="330,400 324,305 344,305 366,400" fill="#1e293b" stroke="#94a3b8" strokeWidth="2" />
+            <circle cx="320" cy="296" r="10" fill="#fde047" fillOpacity="0.7" />
+          </g>
+        </svg>
+        <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-[#101528] to-transparent" />
+      </div>
+    );
+  }
+
   if (variant === 'shootout') {
     return (
       <div
