@@ -1,10 +1,11 @@
 import {useEffect, useState} from 'react';
-import {Coins, Eye, EyeOff, Heart, Lock, LogIn, LogOut, Sparkles, Store, UserPlus, Users, X} from 'lucide-react';
+import {Coins, Eye, EyeOff, Heart, Lock, LogIn, LogOut, Mail, Sparkles, Store, UserPlus, Users, X} from 'lucide-react';
 import type {StudioGame} from '../data/games';
 import {
   getAvatarById,
   type PlayerProfile,
 } from '../data/playerProfile';
+import type {AuthAccountPayload} from './AuthModal';
 import {AvatarPortrait} from './AvatarPortrait';
 import {OwnerTag} from './OwnerTag';
 import {PassBadges} from './PassBadges';
@@ -19,6 +20,7 @@ interface ProfileModalProps {
   authToken?: string | null;
   saveError?: string;
   onUpdateProfile: (patch: Partial<PlayerProfile>) => Promise<boolean> | void;
+  onAccountUpdated?: (account: AuthAccountPayload) => void;
   onRemoveFriend: (friendId: string) => Promise<void>;
   onOpenAvatarShop: () => void;
   onOpenSuperbsShop: () => void;
@@ -36,6 +38,7 @@ export function ProfileModal({
   authToken,
   saveError,
   onUpdateProfile,
+  onAccountUpdated,
   onRemoveFriend,
   onOpenAvatarShop,
   onOpenSuperbsShop,
@@ -46,6 +49,11 @@ export function ProfileModal({
   const [usernameInput, setUsernameInput] = useState(profile.username);
   const [bioInput, setBioInput] = useState(profile.bio);
   const [savedNotice, setSavedNotice] = useState(false);
+
+  const [recoveryEmailInput, setRecoveryEmailInput] = useState(profile.email || '');
+  const [emailLoading, setEmailLoading] = useState(false);
+  const [emailError, setEmailError] = useState('');
+  const [emailSuccess, setEmailSuccess] = useState('');
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -60,6 +68,9 @@ export function ProfileModal({
     if (open) {
       setUsernameInput(profile.username);
       setBioInput(profile.bio);
+      setRecoveryEmailInput(profile.email || '');
+      setEmailError('');
+      setEmailSuccess('');
       setSavedNotice(false);
       setCurrentPassword('');
       setNewPassword('');
@@ -69,7 +80,7 @@ export function ProfileModal({
       setPwError('');
       setPwSuccess('');
     }
-  }, [open, profile.username, profile.bio]);
+  }, [open, profile.username, profile.bio, profile.email]);
 
   useEffect(() => {
     if (!open) return;
@@ -153,6 +164,45 @@ export function ProfileModal({
       setPwError('Network error while updating password.');
     } finally {
       setPwLoading(false);
+    }
+  };
+
+  const handleSaveRecoveryEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setEmailError('');
+    setEmailSuccess('');
+    const nextEmail = recoveryEmailInput.trim().toLowerCase();
+    if (!nextEmail) {
+      setEmailError('Enter an email address for password recovery.');
+      return;
+    }
+
+    setEmailLoading(true);
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'SuperStudios',
+      };
+      if (authToken) {
+        headers.Authorization = `Bearer ${authToken}`;
+      }
+      const res = await fetch('/api/account/email', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({email: nextEmail}),
+      });
+      const data = (await res.json()) as {error?: string; account?: AuthAccountPayload};
+      if (!res.ok || !data.account) {
+        setEmailError(data.error || 'Could not update recovery email.');
+        return;
+      }
+      onAccountUpdated?.(data.account);
+      setEmailSuccess('Recovery email saved!');
+    } catch {
+      setEmailError('Network error while saving recovery email.');
+    } finally {
+      setEmailLoading(false);
     }
   };
 
@@ -324,104 +374,148 @@ export function ProfileModal({
           </form>
 
           {isLoggedIn && (
-            <form
-              onSubmit={handleChangePassword}
-              className="pt-6 border-t border-slate-800/80 space-y-4"
-            >
-              <div className="flex items-center gap-2">
-                <Lock className="w-4 h-4 text-blue-400" aria-hidden="true" />
-                <h3 className="font-display text-base font-bold text-white">
-                  Change Password
-                </h3>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label htmlFor="profile-cur-pw" className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    Current Password
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="profile-cur-pw"
-                      type={showCurrentPw ? 'text' : 'password'}
-                      value={currentPassword}
-                      onChange={(e) => setCurrentPassword(e.target.value)}
-                      placeholder="Current password"
-                      className="w-full pl-3.5 pr-10 py-2 rounded-lg border border-slate-700/90 bg-[#080c1a] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowCurrentPw((p) => !p)}
-                      aria-label={showCurrentPw ? 'Hide current password' : 'Show current password'}
-                      aria-pressed={showCurrentPw}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white cursor-pointer"
-                    >
-                      {showCurrentPw ? (
-                        <EyeOff className="w-4 h-4" aria-hidden="true" />
-                      ) : (
-                        <Eye className="w-4 h-4" aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
+            <div className="pt-6 border-t border-slate-800/80 space-y-6">
+              <form onSubmit={handleSaveRecoveryEmail} className="space-y-3">
+                <div className="flex items-center gap-2">
+                  <Mail className="w-4 h-4 text-blue-400" aria-hidden="true" />
+                  <h3 className="font-display text-base font-bold text-white">
+                    Recovery Email
+                  </h3>
                 </div>
-
-                <div>
-                  <label htmlFor="profile-new-pw" className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    New Password
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="profile-new-pw"
-                      type={showNewPw ? 'text' : 'password'}
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="At least 6 characters"
-                      className="w-full pl-3.5 pr-10 py-2 rounded-lg border border-slate-700/90 bg-[#080c1a] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowNewPw((p) => !p)}
-                      aria-label={showNewPw ? 'Hide new password' : 'Show new password'}
-                      aria-pressed={showNewPw}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white cursor-pointer"
-                    >
-                      {showNewPw ? (
-                        <EyeOff className="w-4 h-4" aria-hidden="true" />
-                      ) : (
-                        <Eye className="w-4 h-4" aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label htmlFor="profile-confirm-pw" className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    Confirm New Password
-                  </label>
+                <p className="text-xs text-slate-400">
+                  Used to send your 6-digit verification code if you ever use Forgot Password.
+                </p>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
                   <input
-                    id="profile-confirm-pw"
-                    type={showNewPw ? 'text' : 'password'}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Repeat new password"
-                    className="w-full px-3.5 py-2 rounded-lg border border-slate-700/90 bg-[#080c1a] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                    id="profile-recovery-email"
+                    type="email"
+                    value={recoveryEmailInput}
+                    onChange={(e) => setRecoveryEmailInput(e.target.value)}
+                    disabled={profile.role === 'owner'}
+                    placeholder="you@example.com"
+                    aria-label="Recovery email address"
+                    className="flex-1 min-w-0 px-3.5 py-2 rounded-lg border border-slate-700/90 bg-[#080c1a] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500 disabled:opacity-70"
                   />
+                  {profile.role === 'owner' ? (
+                    <span className="text-xs text-amber-300 font-medium px-3 py-2 rounded-lg border border-amber-500/35 bg-amber-500/10 shrink-0">
+                      Owner Email Locked
+                    </span>
+                  ) : (
+                    <button
+                      type="submit"
+                      disabled={emailLoading}
+                      className="px-4 py-2 rounded-lg border border-blue-500/50 bg-blue-600/20 hover:bg-blue-600 text-blue-100 hover:text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 shrink-0"
+                    >
+                      {emailLoading ? 'Saving...' : 'Save Recovery Email'}
+                    </button>
+                  )}
                 </div>
-              </div>
+                {(emailError || emailSuccess) && (
+                  <p className={`text-xs ${emailError ? 'text-rose-400' : 'text-emerald-300'}`}>
+                    {emailError || emailSuccess}
+                  </p>
+                )}
+              </form>
 
-              <div className="flex items-center justify-between gap-3">
-                <span className={`text-xs ${pwError ? 'text-rose-400' : 'text-emerald-300'}`}>
-                  {pwError || pwSuccess}
-                </span>
-                <button
-                  type="submit"
-                  disabled={pwLoading}
-                  className="px-4 py-2 rounded-lg border border-blue-500/50 bg-blue-600/20 hover:bg-blue-600 text-blue-100 hover:text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  {pwLoading ? 'Updating...' : 'Update Password'}
-                </button>
-              </div>
-            </form>
+              <form
+                onSubmit={handleChangePassword}
+                className="pt-5 border-t border-slate-800/70 space-y-4"
+              >
+                <div className="flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-blue-400" aria-hidden="true" />
+                  <h3 className="font-display text-base font-bold text-white">
+                    Change Password
+                  </h3>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label htmlFor="profile-cur-pw" className="block text-xs font-semibold text-slate-300 mb-1.5">
+                      Current Password
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="profile-cur-pw"
+                        type={showCurrentPw ? 'text' : 'password'}
+                        value={currentPassword}
+                        onChange={(e) => setCurrentPassword(e.target.value)}
+                        placeholder="Current password"
+                        className="w-full pl-3.5 pr-10 py-2 rounded-lg border border-slate-700/90 bg-[#080c1a] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowCurrentPw((p) => !p)}
+                        aria-label={showCurrentPw ? 'Hide current password' : 'Show current password'}
+                        aria-pressed={showCurrentPw}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white cursor-pointer"
+                      >
+                        {showCurrentPw ? (
+                          <EyeOff className="w-4 h-4" aria-hidden="true" />
+                        ) : (
+                          <Eye className="w-4 h-4" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label htmlFor="profile-new-pw" className="block text-xs font-semibold text-slate-300 mb-1.5">
+                      New Password
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="profile-new-pw"
+                        type={showNewPw ? 'text' : 'password'}
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        placeholder="At least 6 characters"
+                        className="w-full pl-3.5 pr-10 py-2 rounded-lg border border-slate-700/90 bg-[#080c1a] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewPw((p) => !p)}
+                        aria-label={showNewPw ? 'Hide new password' : 'Show new password'}
+                        aria-pressed={showNewPw}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white cursor-pointer"
+                      >
+                        {showNewPw ? (
+                          <EyeOff className="w-4 h-4" aria-hidden="true" />
+                        ) : (
+                          <Eye className="w-4 h-4" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label htmlFor="profile-confirm-pw" className="block text-xs font-semibold text-slate-300 mb-1.5">
+                      Confirm New Password
+                    </label>
+                    <input
+                      id="profile-confirm-pw"
+                      type={showNewPw ? 'text' : 'password'}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Repeat new password"
+                      className="w-full px-3.5 py-2 rounded-lg border border-slate-700/90 bg-[#080c1a] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <span className={`text-xs ${pwError ? 'text-rose-400' : 'text-emerald-300'}`}>
+                    {pwError || pwSuccess}
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={pwLoading}
+                    className="px-4 py-2 rounded-lg border border-blue-500/50 bg-blue-600/20 hover:bg-blue-600 text-blue-100 hover:text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {pwLoading ? 'Updating...' : 'Update Password'}
+                  </button>
+                </div>
+              </form>
+            </div>
           )}
 
           {/* Favourite Games Selector */}

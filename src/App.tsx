@@ -1,7 +1,11 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
+  Award,
+  Bug,
   Coins,
+  Flag,
   Gamepad2,
+  Headphones,
   Heart,
   Home,
   LogIn,
@@ -9,6 +13,7 @@ import {
   MessageSquare,
   Plus,
   Search,
+  Settings,
   ShieldCheck,
   Sparkles,
   Store,
@@ -23,6 +28,7 @@ import {AvatarPortrait} from './components/AvatarPortrait';
 import {AvatarShopModal} from './components/AvatarShopModal';
 import {CodesModal} from './components/CodesModal';
 import {CreateExperienceModal} from './components/CreateExperienceModal';
+import {CreditsModal} from './components/CreditsModal';
 import {CustomExperiencePlayer} from './components/CustomExperiencePlayer';
 import {FriendsModal} from './components/FriendsModal';
 import {GameChatPanel} from './components/GameChatPanel';
@@ -32,9 +38,19 @@ import {OwnerTag} from './components/OwnerTag';
 import {PassBadges} from './components/PassBadges';
 import {PlayerTags} from './components/PlayerTags';
 import {ProfileModal} from './components/ProfileModal';
+import {ReportModal, type ReportMode} from './components/ReportModal';
+import {SettingsModal} from './components/SettingsModal';
 import {SuperbsShopModal} from './components/SuperbsShopModal';
 import {SuperStudiosLogo} from './components/SuperStudiosLogo';
 import {STUDIO_GAMES, type GameCategory, type StudioGame} from './data/games';
+import {
+  applyStudioTheme,
+  loadSavedThemeId,
+  normalizeThemeId,
+  SFX_ENABLED_STORAGE_KEY,
+  type StudioThemeId,
+} from './data/themes';
+import {soundFx} from './utils/soundFx';
 import {
   AVATAR_CATALOG,
   DEFAULT_PROFILE,
@@ -105,6 +121,7 @@ function hydrateProfileFromAccount(account: AuthAccountPayload): PlayerProfile {
         ? p.shootoutOwnedWeapons
         : DEFAULT_PROFILE.shootoutOwnedWeapons,
     shootoutEquippedWeapon: p.shootoutEquippedWeapon || DEFAULT_PROFILE.shootoutEquippedWeapon,
+    themeId: p.themeId ? normalizeThemeId(p.themeId) : loadSavedThemeId(),
   };
 }
 
@@ -149,6 +166,8 @@ export default function App() {
   }, []);
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
+  const searchBoxRef = useRef<HTMLDivElement | null>(null);
   const [selectedGenre, setSelectedGenre] = useState<GameCategory>('All');
   const [activeGame, setActiveGame] = useState<StudioGame | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -156,12 +175,61 @@ export default function App() {
   const [superbsShopOpen, setSuperbsShopOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [friendsOpen, setFriendsOpen] = useState(false);
+  const [friendsInitialQuery, setFriendsInitialQuery] = useState('');
   const [codesOpen, setCodesOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
+  const [initialResetToken, setInitialResetToken] = useState<string | null>(null);
   const [adminOpen, setAdminOpen] = useState(false);
-  const [chatOpen, setChatOpen] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'themes' | 'chat'>('themes');
+  const [reportOpen, setReportOpen] = useState(false);
+  const [creditsOpen, setCreditsOpen] = useState(false);
+  const [reportMode, setReportMode] = useState<ReportMode>('bug');
+  const [reportTargetUsername, setReportTargetUsername] = useState('');
+  const [reportTargetUserId, setReportTargetUserId] = useState<string | null>(null);
+  const [reportRoomId, setReportRoomId] = useState<string | null>(null);
+  const [autoOpenGameChat, setAutoOpenGameChat] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('superstudios_auto_chat_v1') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [sfxEnabled, setSfxEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(SFX_ENABLED_STORAGE_KEY);
+      const enabled = saved !== 'false';
+      soundFx.enabled = enabled;
+      return enabled;
+    } catch {
+      return true;
+    }
+  });
+  const [chatOpen, setChatOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('superstudios_auto_chat_v1') !== 'false';
+    } catch {
+      return true;
+    }
+  });
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const [playingGame, setPlayingGame] = useState<StudioGame | null>(null);
+
+  // Sync free SuperStudios theme CSS variables immediately
+  useEffect(() => {
+    applyStudioTheme(profile.themeId ?? loadSavedThemeId());
+  }, [profile.themeId]);
+
+  // Close search dropdown when clicking outside
+  useEffect(() => {
+    const onPointerDown = (e: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
+        setSearchFocused(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, []);
 
   const fetchCommunityGames = useCallback(async () => {
     try {
@@ -173,6 +241,24 @@ export default function App() {
       }
     } catch {
       // Ignore network errors when offline
+    }
+  }, []);
+
+  // Detect emailed password reset link (?reset_token=...) and clean it from URL bar
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const token = params.get('reset_token')?.trim();
+      if (token) {
+        params.delete('reset_token');
+        const nextQuery = params.toString();
+        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+        setInitialResetToken(token);
+        setAuthOpen(true);
+      }
+    } catch {
+      // Ignore URL parsing issues
     }
   }, []);
 
@@ -304,6 +390,7 @@ export default function App() {
               shootoutCash: nextProfile.shootoutCash,
               shootoutOwnedWeapons: nextProfile.shootoutOwnedWeapons,
               shootoutEquippedWeapon: nextProfile.shootoutEquippedWeapon,
+              themeId: nextProfile.themeId ?? 'midnight-blue',
             },
           }),
         });
@@ -362,19 +449,27 @@ export default function App() {
     profile.username,
   ]);
 
-  const filteredGames = useMemo(() => {
+  const searchMatchesAllGenres = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    if (!q) return games;
     return games.filter((game) => {
-      const matchesGenre = selectedGenre === 'All' || game.genre === selectedGenre;
-      const matchesQuery =
-        !q ||
+      return (
         game.title.toLowerCase().includes(q) ||
         game.genre.toLowerCase().includes(q) ||
         game.tagline.toLowerCase().includes(q) ||
-        (game.creatorName && game.creatorName.toLowerCase().includes(q));
-      return matchesGenre && matchesQuery;
+        game.description.toLowerCase().includes(q) ||
+        game.status.toLowerCase().includes(q) ||
+        (game.creatorName && game.creatorName.toLowerCase().includes(q)) ||
+        game.mechanics.some((m) => m.toLowerCase().includes(q))
+      );
     });
-  }, [games, searchQuery, selectedGenre]);
+  }, [games, searchQuery]);
+
+  const filteredGames = useMemo(() => {
+    return searchMatchesAllGenres.filter(
+      (game) => selectedGenre === 'All' || game.genre === selectedGenre
+    );
+  }, [searchMatchesAllGenres, selectedGenre]);
 
   const handleAuthSuccess = useCallback(
     (account: AuthAccountPayload, token?: string) => {
@@ -733,93 +828,283 @@ export default function App() {
     window.scrollTo({top: 0, behavior: 'smooth'});
   }, []);
 
+  const handleLaunchGame = useCallback(
+    (game: StudioGame) => {
+      setChatOpen(autoOpenGameChat);
+      setPlayingGame(game);
+    },
+    [autoOpenGameChat]
+  );
+
+  const handleSelectTheme = useCallback(
+    (themeId: StudioThemeId) => {
+      applyStudioTheme(themeId);
+      const nextProfile: PlayerProfile = {
+        ...profileRef.current,
+        themeId,
+      };
+      setProfile(nextProfile);
+      if (isLoggedInRef.current) {
+        void syncProgressToServer(nextProfile);
+      }
+    },
+    [syncProgressToServer]
+  );
+
+  const handleToggleSfx = useCallback(() => {
+    setSfxEnabled((prev) => {
+      const next = !prev;
+      soundFx.enabled = next;
+      try {
+        localStorage.setItem(SFX_ENABLED_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleAutoOpenGameChat = useCallback(() => {
+    setAutoOpenGameChat((prev) => {
+      const next = !prev;
+      setChatOpen(next);
+      try {
+        localStorage.setItem('superstudios_auto_chat_v1', String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const handleOpenReportPlayer = useCallback(
+    (username = '', userId: string | null = null, roomId: string | null = null) => {
+      setReportMode('player');
+      setReportTargetUsername(username);
+      setReportTargetUserId(userId);
+      setReportRoomId(roomId);
+      setReportOpen(true);
+    },
+    []
+  );
+
+  const handleOpenReportBug = useCallback(() => {
+    setReportMode('bug');
+    setReportTargetUsername('');
+    setReportTargetUserId(null);
+    setReportRoomId(null);
+    setReportOpen(true);
+  }, []);
+
+  const jumpToGamesSection = useCallback(() => {
+    setSearchFocused(false);
+    const el = document.getElementById('games');
+    if (el) {
+      el.scrollIntoView({behavior: 'smooth', block: 'start'});
+    }
+  }, []);
+
   return (
-    <div className="min-h-screen bg-[#070913] text-slate-100 flex flex-col">
+    <div className="min-h-screen ss-shell text-slate-100 flex flex-col">
       {/* Top Bar */}
-      <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#070913]/92 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto h-16 px-4 sm:px-6 flex items-center justify-between gap-3 sm:gap-4">
+      <header className="sticky top-0 z-40 border-b ss-header backdrop-blur-md">
+        <div className="max-w-7xl mx-auto h-16 px-4 sm:px-6 flex items-center justify-between gap-2.5 sm:gap-3">
           <a
             href="#top"
-            className="font-display text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0"
+            onClick={() => {
+              setSearchQuery('');
+              setSelectedGenre('All');
+            }}
+            className="font-display text-lg sm:text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0"
           >
             SuperStudios
           </a>
 
-          {/* Search Bar */}
-          <div className="relative flex-1 max-w-xs sm:max-w-sm">
+          {/* Fixed Search Bar with Live Dropdown */}
+          <div ref={searchBoxRef} className="relative flex-1 min-w-[170px] sm:min-w-[240px] max-w-md">
             <Search
-              className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
             />
             <input
-              type="search"
+              type="text"
+              inputMode="search"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search games..."
-              aria-label="Search games"
-              className="w-full pl-10 pr-8 py-2 rounded-lg border border-slate-800 bg-[#0d1224] text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-500 transition-colors"
+              onFocus={() => setSearchFocused(true)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setSearchFocused(true);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  setSelectedGenre('All');
+                  jumpToGamesSection();
+                } else if (e.key === 'Escape') {
+                  setSearchFocused(false);
+                  (e.target as HTMLInputElement).blur();
+                }
+              }}
+              placeholder="Search games or players..."
+              aria-label="Search games or players"
+              className="w-full pl-9 pr-8 py-2 rounded-lg border ss-surface-alt text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-500 transition-colors"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
                 aria-label="Clear search"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white cursor-pointer"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             )}
+
+            {searchFocused && searchQuery.trim().length > 0 && (
+              <div className="absolute left-0 right-0 top-full mt-1.5 rounded-xl border ss-surface shadow-2xl overflow-hidden z-50">
+                <div className="px-3 py-2 border-b border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400">
+                  <span>
+                    {searchMatchesAllGenres.length} matching game
+                    {searchMatchesAllGenres.length === 1 ? '' : 's'}
+                  </span>
+                  {selectedGenre !== 'All' && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedGenre('All')}
+                      className="text-blue-300 hover:text-white cursor-pointer"
+                    >
+                      Show all genres
+                    </button>
+                  )}
+                </div>
+
+                {searchMatchesAllGenres.length === 0 ? (
+                  <p className="px-3.5 py-3 text-xs text-slate-400">
+                    No games matched &ldquo;{searchQuery.trim()}&rdquo;.
+                  </p>
+                ) : (
+                  <div className="max-h-64 overflow-y-auto divide-y divide-slate-800/60">
+                    {searchMatchesAllGenres.slice(0, 5).map((game) => (
+                      <div
+                        key={game.id}
+                        className="px-3 py-2.5 flex items-center justify-between gap-2 hover:bg-slate-800/40"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearchFocused(false);
+                            setActiveGame(game);
+                          }}
+                          className="min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          <p className="text-xs font-bold text-white truncate">{game.title}</p>
+                          <p className="text-[11px] text-slate-400 truncate">
+                            {game.genre} · {game.tagline}
+                          </p>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearchFocused(false);
+                            handleLaunchGame(game);
+                          }}
+                          className="px-2.5 py-1 rounded-md ss-accent-btn text-[11px] font-semibold cursor-pointer shrink-0"
+                        >
+                          Play
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="px-3 py-2 border-t border-slate-800/80 bg-[#090d1b] flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedGenre('All');
+                      jumpToGamesSection();
+                    }}
+                    className="text-[11px] font-semibold text-blue-300 hover:text-white cursor-pointer"
+                  >
+                    Scroll to Games ({searchMatchesAllGenres.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchFocused(false);
+                      setFriendsInitialQuery(searchQuery.trim());
+                      setFriendsOpen(true);
+                    }}
+                    className="text-[11px] font-semibold text-emerald-300 hover:text-white cursor-pointer"
+                  >
+                    Search players for &ldquo;{searchQuery.trim().slice(0, 16)}&rdquo;
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* Nav Controls */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Nav Controls (kept compact so Search Bar never shrinks) */}
+          <div className="flex items-center gap-1.5 shrink-0">
             <a
               href="#games"
               onClick={() => {
                 setSearchQuery('');
                 setSelectedGenre('All');
               }}
+              aria-label="Games"
+              title="Games"
               className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-sm font-medium text-slate-200 hover:text-white hover:bg-slate-800/60 transition-colors whitespace-nowrap shrink-0"
             >
-              <Gamepad2 className="w-5 h-5 text-blue-400" aria-hidden="true" />
-              <span className="hidden lg:inline">Games</span>
+              <Gamepad2 className="w-4 h-4 text-blue-400" aria-hidden="true" />
+              <span className="hidden xl:inline">Games</span>
             </a>
 
             <button
               type="button"
+              aria-label="Avatar Shop"
+              title="Avatar Shop"
               onClick={() => setAvatarShopOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-800 bg-[#0d1224] hover:border-slate-600 text-sm font-medium text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border ss-surface-alt hover:border-slate-500 text-sm font-medium text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Sparkles className="w-4 h-4 text-amber-300" aria-hidden="true" />
-              <span className="hidden md:inline">Avatar</span>
+              <span className="hidden xl:inline">Avatar</span>
             </button>
 
             <button
               type="button"
               aria-label="Superbs Shop"
+              title="Superbs Shop"
               onClick={() => setSuperbsShopOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:border-amber-400 text-sm font-medium text-amber-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:border-amber-400 text-sm font-medium text-amber-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Store className="w-4 h-4 text-amber-300" aria-hidden="true" />
-              <span className="hidden md:inline">Superbs Shop</span>
+              <span className="hidden 2xl:inline">Superbs Shop</span>
             </button>
 
             <button
               type="button"
+              aria-label="Codes"
+              title="Redeem Codes"
               onClick={() => setCodesOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-800 bg-[#0d1224] hover:border-slate-600 text-sm font-medium text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border ss-surface-alt hover:border-slate-500 text-sm font-medium text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Ticket className="w-4 h-4 text-emerald-300" aria-hidden="true" />
-              <span className="hidden md:inline">Codes</span>
+              <span className="hidden 2xl:inline">Codes</span>
             </button>
 
             <button
               type="button"
-              onClick={() => setFriendsOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-800 bg-[#0d1224] hover:border-slate-600 text-sm font-medium text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label="Add Friends"
+              title="Add Friends & Players"
+              onClick={() => {
+                setFriendsInitialQuery('');
+                setFriendsOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border ss-surface-alt hover:border-slate-500 text-sm font-medium text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <UserPlus className="w-4 h-4 text-blue-400" aria-hidden="true" />
-              <span className="hidden xl:inline">Add Friends</span>
+              <span className="hidden 2xl:inline">Friends</span>
               {profile.incomingFriendRequests.length > 0 && (
                 <span className="font-mono text-xs text-amber-300 tabular-nums">
                   ({profile.incomingFriendRequests.length})
@@ -827,29 +1112,44 @@ export default function App() {
               )}
             </button>
 
+            <button
+              type="button"
+              aria-label="Settings, Themes & Chat"
+              title="Settings, Free Themes & Voice Chat"
+              onClick={() => {
+                setSettingsInitialTab('themes');
+                setSettingsOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border ss-surface-alt hover:border-blue-400 text-sm font-medium text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Settings className="w-4 h-4 text-blue-300" aria-hidden="true" />
+              <span className="hidden xl:inline">Settings</span>
+            </button>
+
             {isLoggedIn && profile.role === 'owner' && (
               <button
                 type="button"
                 aria-label="Admin Panel"
+                title="Owner Admin Panel"
                 onClick={() => setAdminOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-400/50 bg-amber-500/15 hover:border-amber-300 text-amber-200 hover:text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-amber-400/50 bg-amber-500/15 hover:border-amber-300 text-amber-200 hover:text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <ShieldCheck className="w-4 h-4 text-amber-300" aria-hidden="true" />
-                <span className="hidden lg:inline">Admin</span>
+                <span className="hidden xl:inline">Admin</span>
               </button>
             )}
 
             <button
               type="button"
               onClick={() => setProfileOpen(true)}
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-800 bg-[#0d1224] hover:border-slate-600 text-sm font-medium text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border ss-surface-alt hover:border-slate-500 text-sm font-medium text-slate-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <AvatarPortrait
                 avatarId={profile.equippedAvatarId}
                 size="sm"
                 className="!w-6 !h-6 !rounded-md"
               />
-              <span className="hidden sm:inline">
+              <span className="hidden md:inline max-w-[100px] truncate">
                 {isLoggedIn ? profile.username : 'Profile'}
               </span>
               {profile.role === 'owner' && <OwnerTag compact />}
@@ -860,17 +1160,18 @@ export default function App() {
               <button
                 type="button"
                 aria-label="Log Out"
+                title="Log Out"
                 onClick={() => setLogoutConfirmOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-800 bg-[#0d1224] hover:border-rose-500/60 text-slate-200 hover:text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border ss-surface-alt hover:border-rose-500/60 text-slate-200 hover:text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <LogOut className="w-4 h-4 text-rose-400" aria-hidden="true" />
-                <span className="hidden sm:inline">Log Out</span>
+                <span className="hidden lg:inline">Log Out</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => setAuthOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-blue-500/40 bg-blue-600/15 hover:bg-blue-600/25 text-blue-200 hover:text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-blue-500/40 bg-blue-600/15 hover:bg-blue-600/25 text-blue-200 hover:text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <LogIn className="w-4 h-4" aria-hidden="true" />
                 <span>Log In</span>
@@ -880,11 +1181,10 @@ export default function App() {
             <button
               type="button"
               onClick={() => setCreateOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg ss-accent-btn text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
-              <span className="hidden sm:inline">Make an Experience</span>
-              <span className="sm:hidden">Create</span>
+              <span className="hidden sm:inline">Create</span>
             </button>
           </div>
         </div>
@@ -940,7 +1240,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setCreateOpen(true)}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg ss-accent-btn text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
               <span>Make an Experience</span>
@@ -949,7 +1249,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setAvatarShopOpen(true)}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-slate-700/80 hover:border-slate-500 bg-[#0d1224] text-slate-100 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border ss-surface-alt hover:border-slate-500 text-slate-100 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Sparkles className="w-4 h-4 text-amber-300" aria-hidden="true" />
               <span>Avatar</span>
@@ -967,7 +1267,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setProfileOpen(true)}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-slate-700/80 hover:border-slate-500 bg-[#0d1224] text-slate-100 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border ss-surface-alt hover:border-slate-500 text-slate-100 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <User className="w-4 h-4 text-blue-400" aria-hidden="true" />
               <span>Profile</span>
@@ -975,8 +1275,11 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setFriendsOpen(true)}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-slate-700/80 hover:border-slate-500 bg-[#0d1224] text-slate-100 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => {
+                setFriendsInitialQuery('');
+                setFriendsOpen(true);
+              }}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border ss-surface-alt hover:border-slate-500 text-slate-100 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <UserPlus className="w-4 h-4 text-blue-400" aria-hidden="true" />
               <span>
@@ -990,10 +1293,52 @@ export default function App() {
             <button
               type="button"
               onClick={() => setCodesOpen(true)}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-slate-700/80 hover:border-slate-500 bg-[#0d1224] text-slate-100 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border ss-surface-alt hover:border-slate-500 text-slate-100 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Ticket className="w-4 h-4 text-emerald-300" aria-hidden="true" />
               <span>Codes</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsInitialTab('themes');
+                setSettingsOpen(true);
+              }}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border ss-surface-alt hover:border-blue-400 text-slate-100 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Settings className="w-4 h-4 text-blue-300" aria-hidden="true" />
+              <span>Settings &amp; Themes</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsInitialTab('chat');
+                setSettingsOpen(true);
+              }}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-emerald-500/45 hover:border-emerald-400 bg-emerald-500/10 text-emerald-100 hover:text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Headphones className="w-4 h-4 text-emerald-300" aria-hidden="true" />
+              <span>Chat &amp; Voice</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenReportBug}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-amber-500/40 hover:border-amber-400 bg-amber-500/10 text-amber-100 hover:text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Bug className="w-4 h-4 text-amber-300" aria-hidden="true" />
+              <span>Report Bug</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setCreditsOpen(true)}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-indigo-500/45 hover:border-indigo-400 bg-indigo-500/10 text-indigo-100 hover:text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Award className="w-4 h-4 text-indigo-300" aria-hidden="true" />
+              <span>Credits</span>
             </button>
 
             {isLoggedIn && profile.role === 'owner' && (
@@ -1011,7 +1356,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setLogoutConfirmOpen(true)}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-slate-700/80 hover:border-rose-500/60 bg-[#0d1224] text-slate-100 hover:text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border ss-surface-alt hover:border-rose-500/60 text-slate-100 hover:text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <LogOut className="w-4 h-4 text-rose-400" aria-hidden="true" />
                 <span>Log Out</span>
@@ -1030,7 +1375,7 @@ export default function App() {
         </section>
 
         {/* Games Grid */}
-        <section id="games" className="pt-10">
+        <section id="games" className="pt-10 scroll-mt-20">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
             <div className="flex items-center gap-2.5">
               <Gamepad2 className="w-5 h-5 text-blue-400" aria-hidden="true" />
@@ -1040,7 +1385,7 @@ export default function App() {
             <div
               role="tablist"
               aria-label="Filter games by genre"
-              className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#0d1224] border border-slate-800/90 self-start sm:self-auto"
+              className="flex flex-wrap items-center gap-1 p-1 rounded-lg ss-surface-alt border self-start sm:self-auto"
             >
               {GENRE_FILTERS.map((genre) => (
                 <button
@@ -1051,7 +1396,7 @@ export default function App() {
                   onClick={() => setSelectedGenre(genre)}
                   className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     selectedGenre === genre
-                      ? 'bg-blue-600 text-white'
+                      ? 'ss-accent-btn text-white'
                       : 'text-slate-300 hover:text-white'
                   }`}
                 >
@@ -1061,8 +1406,28 @@ export default function App() {
             </div>
           </div>
 
+          {searchQuery.trim() && (
+            <div className="mb-5 px-4 py-2.5 rounded-lg border ss-surface-alt flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-slate-200">
+                Showing <strong className="text-white">{filteredGames.length}</strong> game
+                {filteredGames.length === 1 ? '' : 's'} matching &ldquo;{searchQuery.trim()}&rdquo;
+                {selectedGenre !== 'All' ? ` in ${selectedGenre}` : ''}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setSelectedGenre('All');
+                }}
+                className="text-blue-300 hover:text-white font-semibold cursor-pointer"
+              >
+                Clear Search
+              </button>
+            </div>
+          )}
+
           {filteredGames.length === 0 ? (
-            <div className="rounded-xl border border-slate-800/85 bg-[#101528] p-10 text-center">
+            <div className="rounded-xl border ss-surface p-10 text-center">
               <p className="text-sm text-slate-300">
                 No games matched your current filter.
               </p>
@@ -1084,7 +1449,7 @@ export default function App() {
                 return (
                   <article
                     key={game.id}
-                    className="flex flex-col justify-between rounded-xl border border-slate-800/85 bg-[#101528] overflow-hidden hover:border-slate-700 transition-colors"
+                    className="flex flex-col justify-between rounded-xl border ss-surface overflow-hidden hover:border-slate-600 transition-colors"
                   >
                     <div>
                       <GameCoverArt variant={game.artVariant} title={game.title} />
@@ -1134,8 +1499,8 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setPlayingGame(game)}
-                        className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        onClick={() => handleLaunchGame(game)}
+                        className="px-4 py-2 rounded-lg ss-accent-btn text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         Play Now
                       </button>
@@ -1146,12 +1511,89 @@ export default function App() {
             </div>
           )}
         </section>
+
+        {/* Home Support, Feedback & Safety Bar */}
+        <section
+          aria-label="Feedback and Safety"
+          className="mt-12 rounded-xl border ss-surface p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4"
+        >
+          <div>
+            <h2 className="font-display text-lg font-bold text-white">
+              Community Support &amp; Feedback
+            </h2>
+            <p className="mt-1 text-xs sm:text-sm text-slate-300">
+              Spotted a bug on SuperStudios, need to report a player, or want to customize your free theme and join voice chat?
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleOpenReportBug}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/25 text-xs font-semibold text-amber-100 cursor-pointer"
+            >
+              <Bug className="w-4 h-4 text-amber-300" aria-hidden="true" />
+              <span>Report Bug</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleOpenReportPlayer('', null, 'home')}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-rose-500/45 bg-rose-500/15 hover:bg-rose-500/25 text-xs font-semibold text-rose-100 cursor-pointer"
+            >
+              <Flag className="w-4 h-4 text-rose-400" aria-hidden="true" />
+              <span>Report Player</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsInitialTab('chat');
+                setSettingsOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-emerald-500/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-xs font-semibold text-emerald-100 cursor-pointer"
+            >
+              <Headphones className="w-4 h-4 text-emerald-300" aria-hidden="true" />
+              <span>Open Chat &amp; Voice</span>
+            </button>
+          </div>
+        </section>
       </main>
 
-      <footer className="border-t border-slate-800/80 bg-[#060811] py-7">
+      <footer className="border-t ss-footer py-7">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4">
           <SuperStudiosLogo className="h-8 w-auto" alt="SuperStudios" />
-          <span className="text-xs text-slate-500">© 2026 SuperStudios</span>
+          <div className="flex flex-wrap items-center gap-4 text-xs text-slate-400">
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsInitialTab('themes');
+                setSettingsOpen(true);
+              }}
+              className="hover:text-white cursor-pointer"
+            >
+              Settings &amp; Themes
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenReportBug}
+              className="hover:text-amber-300 cursor-pointer"
+            >
+              Report Bug
+            </button>
+            <button
+              type="button"
+              onClick={() => handleOpenReportPlayer('', null, 'footer')}
+              className="hover:text-rose-300 cursor-pointer"
+            >
+              Report Player
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreditsOpen(true)}
+              className="hover:text-indigo-300 cursor-pointer"
+            >
+              Credits
+            </button>
+            <span className="text-slate-500">© 2026 SuperStudios</span>
+          </div>
         </div>
       </footer>
 
@@ -1160,6 +1602,8 @@ export default function App() {
         onClose={() => setAuthOpen(false)}
         currentProgress={profile}
         onAuthSuccess={handleAuthSuccess}
+        initialResetToken={initialResetToken}
+        onConsumeResetToken={() => setInitialResetToken(null)}
       />
 
       <CreateExperienceModal
@@ -1196,6 +1640,7 @@ export default function App() {
         authToken={authToken}
         saveError={profileSaveError}
         onUpdateProfile={handleUpdateProfile}
+        onAccountUpdated={(account) => setProfile(hydrateProfileFromAccount(account))}
         onRemoveFriend={handleRemoveFriend}
         onOpenAvatarShop={() => setAvatarShopOpen(true)}
         onOpenSuperbsShop={() => setSuperbsShopOpen(true)}
@@ -1210,12 +1655,14 @@ export default function App() {
         profile={profile}
         games={games}
         isLoggedIn={isLoggedIn}
+        initialQuery={friendsInitialQuery}
         onSendFriendRequest={handleSendFriendRequest}
         onRespondFriendRequest={handleRespondFriendRequest}
         onCancelFriendRequest={handleCancelFriendRequest}
         onRemoveFriend={handleRemoveFriend}
         onOpenAuth={() => setAuthOpen(true)}
-        onPlayGame={(game) => setPlayingGame(game)}
+        onPlayGame={(game) => handleLaunchGame(game)}
+        onReportPlayer={(user) => handleOpenReportPlayer(user.username, user.id, 'friends-directory')}
       />
 
       <CodesModal
@@ -1230,10 +1677,43 @@ export default function App() {
         game={activeGame}
         onClose={() => setActiveGame(null)}
         onLaunchDemo={() => {
-          if (activeGame) setPlayingGame(activeGame);
+          if (activeGame) handleLaunchGame(activeGame);
         }}
         onJoinPlaytest={() => setCreateOpen(true)}
       />
+
+      <SettingsModal
+        open={settingsOpen}
+        initialTab={settingsInitialTab}
+        onClose={() => setSettingsOpen(false)}
+        currentThemeId={profile.themeId ?? loadSavedThemeId()}
+        onSelectTheme={handleSelectTheme}
+        sfxEnabled={sfxEnabled}
+        onToggleSfx={handleToggleSfx}
+        autoOpenGameChat={autoOpenGameChat}
+        onToggleAutoOpenGameChat={handleToggleAutoOpenGameChat}
+        playerUsername={profile.username}
+        isOwner={isLoggedIn && profile.role === 'owner'}
+        authToken={authToken}
+        onAccountUpdated={(account) => setProfile(hydrateProfileFromAccount(account))}
+        onOpenReportPlayer={(username, userId, rId) =>
+          handleOpenReportPlayer(username, userId ?? null, rId ?? null)
+        }
+        onOpenReportBug={handleOpenReportBug}
+      />
+
+      <ReportModal
+        open={reportOpen}
+        mode={reportMode}
+        onClose={() => setReportOpen(false)}
+        authToken={authToken}
+        initialTargetUsername={reportTargetUsername}
+        initialTargetUserId={reportTargetUserId}
+        roomId={reportRoomId}
+        pageContext={playingGame ? `Game: ${playingGame.title}` : 'Home Page'}
+      />
+
+      <CreditsModal open={creditsOpen} onClose={() => setCreditsOpen(false)} />
 
       {isLoggedIn && profile.role === 'owner' && (
         <AdminPanelModal
@@ -1326,6 +1806,9 @@ export default function App() {
                     authToken={authToken}
                     onAccountUpdated={(account) =>
                       setProfile(hydrateProfileFromAccount(account))
+                    }
+                    onReportPlayer={(username, userId, rId) =>
+                      handleOpenReportPlayer(username, userId ?? null, rId ?? playingGame.id)
                     }
                   />
                 </div>

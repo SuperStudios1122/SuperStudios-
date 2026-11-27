@@ -6,10 +6,23 @@
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 }
 
+:root {
+  --ss-bg: #070913;
+  --ss-header: rgba(7, 9, 19, 0.92);
+  --ss-surface: #101528;
+  --ss-surface-alt: #0d1224;
+  --ss-border: #1e293b;
+  --ss-accent: #2563eb;
+  --ss-accent-hover: #3b82f6;
+  --ss-accent-soft: rgba(37, 99, 235, 0.16);
+  --ss-glow: rgba(37, 99, 235, 0.14);
+  --ss-footer: #060811;
+}
+
 @layer base {
   html {
     font-family: var(--font-sans);
-    background-color: #070913;
+    background-color: var(--ss-bg);
     color: #f1f5f9;
   }
 
@@ -20,6 +33,45 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+}
+
+.ss-shell {
+  background-color: var(--ss-bg);
+  background-image: radial-gradient(ellipse 80% 420px at 50% 0%, var(--ss-glow), transparent 70%);
+}
+
+.ss-header {
+  background-color: var(--ss-header);
+  border-color: var(--ss-border);
+}
+
+.ss-surface {
+  background-color: var(--ss-surface);
+  border-color: var(--ss-border);
+}
+
+.ss-surface-alt {
+  background-color: var(--ss-surface-alt);
+  border-color: var(--ss-border);
+}
+
+.ss-accent-btn {
+  background-color: var(--ss-accent);
+  color: #ffffff;
+}
+
+.ss-accent-btn:hover {
+  background-color: var(--ss-accent-hover);
+}
+
+.ss-accent-soft {
+  background-color: var(--ss-accent-soft);
+  border-color: var(--ss-accent);
+}
+
+.ss-footer {
+  background-color: var(--ss-footer);
+  border-color: var(--ss-border);
 }
 
 @media (prefers-reduced-motion: reduce) {

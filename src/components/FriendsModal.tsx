@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Check,
   Clock,
+  Flag,
   Gamepad2,
   Heart,
   LogIn,
@@ -30,12 +31,14 @@ interface FriendsModalProps {
   profile: PlayerProfile;
   games: StudioGame[];
   isLoggedIn: boolean;
+  initialQuery?: string;
   onSendFriendRequest: (user: DirectoryUser) => Promise<{ok: boolean; error?: string}>;
   onRespondFriendRequest: (requesterId: string, action: 'accept' | 'decline') => Promise<void>;
   onCancelFriendRequest: (targetUserId: string) => Promise<void>;
   onRemoveFriend: (friendId: string) => Promise<void>;
   onOpenAuth: () => void;
   onPlayGame?: (game: StudioGame) => void;
+  onReportPlayer?: (user: DirectoryUser) => void;
 }
 
 export function FriendsModal({
@@ -44,14 +47,16 @@ export function FriendsModal({
   profile,
   games,
   isLoggedIn,
+  initialQuery = '',
   onSendFriendRequest,
   onRespondFriendRequest,
   onCancelFriendRequest,
   onRemoveFriend,
   onOpenAuth,
   onPlayGame,
+  onReportPlayer,
 }: FriendsModalProps) {
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(initialQuery);
   const [serverUsers, setServerUsers] = useState<DirectoryUser[]>([]);
   const [searching, setSearching] = useState(false);
   const [selectedUser, setSelectedUser] = useState<DirectoryUser | null>(null);
@@ -64,6 +69,9 @@ export function FriendsModal({
     if (!open) return;
     setActionError('');
     setSelectedUser(null);
+    if (initialQuery) {
+      setQuery(initialQuery);
+    }
     setTimeout(() => searchInputRef.current?.focus(), 60);
 
     const onKey = (e: KeyboardEvent) => {
@@ -77,7 +85,7 @@ export function FriendsModal({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose, selectedUser]);
+  }, [initialQuery, open, onClose, selectedUser]);
 
   useEffect(() => {
     if (!open) return;
@@ -396,7 +404,22 @@ export function FriendsModal({
                   </div>
                 </div>
 
-                <div className="shrink-0">{renderFriendButton(selectedUser, true)}</div>
+                <div className="shrink-0 flex flex-wrap items-center gap-2">
+                  {renderFriendButton(selectedUser, true)}
+                  {onReportPlayer && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onReportPlayer(selectedUser);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-xs font-semibold text-rose-200 cursor-pointer"
+                    >
+                      <Flag className="w-3.5 h-3.5 text-rose-400" aria-hidden="true" />
+                      <span>Report</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               {loadingProfile ? (
@@ -496,12 +519,23 @@ export function FriendsModal({
                   <input
                     id="friends-search-input"
                     ref={searchInputRef}
-                    type="search"
+                    type="text"
+                    inputMode="search"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder="Type a player's username to check their profile..."
-                    className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-slate-700 bg-[#080c1a] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                    className="w-full pl-10 pr-9 py-2.5 rounded-lg border border-slate-700 bg-[#080c1a] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
                   />
+                  {query && (
+                    <button
+                      type="button"
+                      onClick={() => setQuery('')}
+                      aria-label="Clear player search"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -617,6 +651,20 @@ export function FriendsModal({
                           >
                             Check Profile
                           </button>
+                          {onReportPlayer && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                onReportPlayer(user);
+                              }}
+                              aria-label={`Report ${user.username}`}
+                              title={`Report ${user.username}`}
+                              className="p-2 rounded-lg border border-slate-700 hover:border-rose-500/60 text-slate-400 hover:text-rose-300 cursor-pointer"
+                            >
+                              <Flag className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          )}
                           {renderFriendButton(user)}
                         </div>
                       </div>

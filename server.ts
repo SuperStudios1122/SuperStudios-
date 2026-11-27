@@ -5,12 +5,15 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import dotenv from 'dotenv';
 import express, {type NextFunction, type Request, type Response} from 'express';
+import nodemailer from 'nodemailer';
+import {Resend} from 'resend';
 import {WebSocketServer, type RawData, type WebSocket} from 'ws';
-
-dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+dotenv.config({path: path.resolve(__dirname, '.env.local')});
+dotenv.config({path: path.resolve(__dirname, '.env')});
 
 const PORT = Number(process.env.PORT) || 3000;
 const OWNER_EMAIL = 'shaikhalialiali528@gmail.com';
@@ -20,9 +23,14 @@ const DATA_DIR = process.env.DATA_DIR?.trim()
   : path.resolve(__dirname, 'data');
 const STORE_PATH = path.resolve(DATA_DIR, 'accounts.json');
 const SECRET_PATH = path.resolve(DATA_DIR, '.session-secret');
+const REPORTS_PATH = path.resolve(DATA_DIR, 'reports.json');
 
 // Path confinement guard
-if (!STORE_PATH.startsWith(DATA_DIR + path.sep) || !SECRET_PATH.startsWith(DATA_DIR + path.sep)) {
+if (
+  !STORE_PATH.startsWith(DATA_DIR + path.sep) ||
+  !SECRET_PATH.startsWith(DATA_DIR + path.sep) ||
+  !REPORTS_PATH.startsWith(DATA_DIR + path.sep)
+) {
   throw new Error('Invalid store path');
 }
 
@@ -112,6 +120,7 @@ interface AccountProgress {
   shootoutOwnedWeapons: string[];
   shootoutEquippedWeapon: string;
   starlightBest: number;
+  themeId?: string;
 }
 
 interface AccountRecord {
@@ -123,6 +132,11 @@ interface AccountRecord {
   salt: string;
   role: 'owner' | 'player';
   createdAt: string;
+  passwordResetHash?: string;
+  passwordResetTokenHash?: string;
+  passwordResetExpiresAt?: number;
+  passwordResetAttempts?: number;
+  passwordResetLastSentAt?: number;
   incomingFriendRequests?: FriendRequestRecord[];
   outgoingFriendRequests?: FriendRequestRecord[];
   progress: AccountProgress;
@@ -147,7 +161,75 @@ const DEFAULT_PROGRESS: AccountProgress = {
   shootoutOwnedWeapons: ['pistol'],
   shootoutEquippedWeapon: 'pistol',
   starlightBest: 0,
+  themeId: 'midnight-blue',
 };
+
+const VALID_THEME_IDS = new Set([
+  'midnight-blue',
+  'crimson-arena',
+  'emerald-matrix',
+  'royal-amethyst',
+  'solar-gold',
+  'ocean-slate',
+]);
+
+interface PlayerReportRecord {
+  id: string;
+  type: 'player';
+  targetUsername: string;
+  targetUserId: string | null;
+  reason: string;
+  details: string;
+  roomId: string | null;
+  reporterId: string | null;
+  reporterUsername: string;
+  status: 'open' | 'reviewed' | 'resolved';
+  createdAt: string;
+}
+
+interface BugReportRecord {
+  id: string;
+  type: 'bug';
+  category: string;
+  title: string;
+  description: string;
+  pageContext: string | null;
+  reporterId: string | null;
+  reporterUsername: string;
+  status: 'open' | 'reviewed' | 'resolved';
+  createdAt: string;
+}
+
+interface ReportsStoreData {
+  playerReports: PlayerReportRecord[];
+  bugReports: BugReportRecord[];
+}
+
+function readReportsStore(): ReportsStoreData {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, {recursive: true});
+    }
+    if (!fs.existsSync(REPORTS_PATH)) {
+      return {playerReports: [], bugReports: []};
+    }
+    const raw = fs.readFileSync(REPORTS_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<ReportsStoreData>;
+    return {
+      playerReports: Array.isArray(parsed.playerReports) ? parsed.playerReports : [],
+      bugReports: Array.isArray(parsed.bugReports) ? parsed.bugReports : [],
+    };
+  } catch {
+    return {playerReports: [], bugReports: []};
+  }
+}
+
+function writeReportsStore(data: ReportsStoreData): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, {recursive: true});
+  }
+  fs.writeFileSync(REPORTS_PATH, JSON.stringify(data, null, 2), 'utf8');
+}
 
 function readStore(): StoreData {
   try {
@@ -183,6 +265,213 @@ function verifyPassword(password: string, salt: string, expectedHash: string): b
   const expected = Buffer.from(expectedHash, 'hex');
   if (actual.length !== expected.length) return false;
   return crypto.timingSafeEqual(actual, expected);
+}
+
+function isValidEmail(email: string): boolean {
+  return email.length >= 5 && email.length <= 120 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+const RESET_EXPIRATION_MS = 15 * 60 * 1000;
+
+function hashResetCode(accountId: string, code: string): string {
+  return crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`reset:${accountId}:${code}`)
+    .digest('hex');
+}
+
+function hashResetLinkToken(rawToken: string): string {
+  return crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`reset-link:${rawToken}`)
+    .digest('hex');
+}
+
+function resolvePublicAppUrl(req: Request): string {
+  const envUrl = process.env.APP_URL?.trim();
+  if (envUrl && envUrl !== 'https://your-superstudios-domain.com') {
+    try {
+      const parsed = new URL(envUrl);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        const cleanPath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
+        return `${parsed.origin}${cleanPath}`;
+      }
+    } catch {
+      // Fall through to request-derived origin check
+    }
+  }
+
+  const forwardedProto = req.headers['x-forwarded-proto'];
+  const proto =
+    typeof forwardedProto === 'string' &&
+    (forwardedProto.split(',')[0].trim() === 'https' ||
+      forwardedProto.split(',')[0].trim() === 'http')
+      ? forwardedProto.split(',')[0].trim()
+      : req.secure
+      ? 'https'
+      : 'http';
+
+  const forwardedHost = req.headers['x-forwarded-host'];
+  const rawHost = (forwardedHost || req.headers.host || '').toString().split(',')[0].trim();
+  if (rawHost && /^[a-zA-Z0-9.-]+(:\d+)?$/.test(rawHost)) {
+    return `${proto}://${rawHost}`;
+  }
+  return `http://localhost:${PORT}`;
+}
+
+function getMailProviderStatus(): {
+  configured: boolean;
+  provider: 'resend' | 'gmail' | 'smtp' | 'none';
+  hasCustomFrom: boolean;
+} {
+  const hasCustomFrom = Boolean(process.env.EMAIL_FROM?.trim());
+  if (process.env.RESEND_API_KEY?.trim()) {
+    return {configured: true, provider: 'resend', hasCustomFrom};
+  }
+  if (process.env.GMAIL_USER?.trim() && process.env.GMAIL_APP_PASSWORD?.trim()) {
+    return {configured: true, provider: 'gmail', hasCustomFrom: true};
+  }
+  if (
+    process.env.SMTP_HOST?.trim() &&
+    process.env.SMTP_USER?.trim() &&
+    process.env.SMTP_PASS?.trim()
+  ) {
+    return {configured: true, provider: 'smtp', hasCustomFrom: true};
+  }
+  return {configured: false, provider: 'none', hasCustomFrom};
+}
+
+function isEmailResetConfigured(): boolean {
+  return getMailProviderStatus().configured;
+}
+
+async function sendPasswordResetEmail(
+  toEmail: string,
+  username: string,
+  code: string,
+  resetUrl: string
+): Promise<void> {
+  const safeUsername = escapeHtml(username);
+  const safeCode = escapeHtml(code);
+  const safeResetUrl = escapeHtml(resetUrl);
+  const subject = 'SuperStudios Password Reset';
+  const text = [
+    `Hi ${username},`,
+    '',
+    'We received a request to reset your SuperStudios password.',
+    '',
+    `Reset your password using this secure link (expires in 15 minutes):`,
+    resetUrl,
+    '',
+    `Or enter this 6-digit verification code in SuperStudios: ${code}`,
+    '',
+    'This link and code can only be used once and expire in 15 minutes. If you did not request a password reset, you can safely ignore this email.',
+  ].join('\n');
+  const html = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background:#070913; color:#e2e8f0; padding:28px; border-radius:12px;">
+      <h2 style="margin:0 0 12px; color:#ffffff; font-size:20px;">SuperStudios Password Reset</h2>
+      <p style="margin:0 0 16px; color:#cbd5e1; font-size:14px;">Hi <strong>${safeUsername}</strong>,</p>
+      <p style="margin:0 0 18px; color:#cbd5e1; font-size:14px;">Click the button below to reset your SuperStudios password. This link expires in <strong>15 minutes</strong> and can only be used once:</p>
+      <div style="margin:0 0 22px;">
+        <a href="${safeResetUrl}" style="display:inline-block; padding:12px 22px; background:#2563eb; color:#ffffff; text-decoration:none; border-radius:8px; font-size:14px; font-weight:600;">
+          Reset Password
+        </a>
+      </div>
+      <p style="margin:0 0 10px; color:#cbd5e1; font-size:13px;">Or enter this 6-digit verification code in SuperStudios:</p>
+      <div style="display:inline-block; padding:12px 22px; background:#0d1224; border:1px solid #3b82f6; border-radius:8px; font-family:monospace; font-size:26px; font-weight:700; letter-spacing:6px; color:#93c5fd;">
+        ${safeCode}
+      </div>
+      <p style="margin:18px 0 0; color:#94a3b8; font-size:12px;">If the button doesn&apos;t work, copy and paste this link: <span style="color:#93c5fd;">${safeResetUrl}</span></p>
+      <p style="margin:12px 0 0; color:#94a3b8; font-size:12px;">This link and code expire in 15 minutes. If you did not request this, you can safely ignore this email.</p>
+    </div>
+  `;
+
+  const resendApiKey = process.env.RESEND_API_KEY?.trim();
+  const configuredFrom =
+    process.env.EMAIL_FROM?.trim() ||
+    process.env.GMAIL_USER?.trim() ||
+    process.env.SMTP_USER?.trim() ||
+    'SuperStudios <onboarding@resend.dev>';
+
+  if (resendApiKey) {
+    const resend = new Resend(resendApiKey);
+    const {error} = await resend.emails.send({
+      from: configuredFrom,
+      to: [toEmail],
+      subject,
+      text,
+      html,
+    });
+    if (error) {
+      throw new Error(`Resend API error: ${error.message}`);
+    }
+    return;
+  }
+
+  const gmailUser = process.env.GMAIL_USER?.trim();
+  const gmailPass = process.env.GMAIL_APP_PASSWORD?.trim();
+  if (gmailUser && gmailPass) {
+    const transporter = nodemailer.createTransport({
+      service: 'gmail',
+      auth: {user: gmailUser, pass: gmailPass},
+    });
+    await transporter.sendMail({
+      from: configuredFrom,
+      to: toEmail,
+      subject,
+      text,
+      html,
+    });
+    return;
+  }
+
+  const smtpHost = process.env.SMTP_HOST?.trim();
+  const smtpUser = process.env.SMTP_USER?.trim();
+  const smtpPass = process.env.SMTP_PASS?.trim();
+  if (smtpHost && smtpUser && smtpPass) {
+    const port = Number(process.env.SMTP_PORT) || 587;
+    const secure = process.env.SMTP_SECURE === 'true' || port === 465;
+    const transporter = nodemailer.createTransport({
+      host: smtpHost,
+      port,
+      secure,
+      auth: {user: smtpUser, pass: smtpPass},
+    });
+    await transporter.sendMail({
+      from: configuredFrom,
+      to: toEmail,
+      subject,
+      text,
+      html,
+    });
+    return;
+  }
+
+  throw new Error('No outbound email provider configured');
+}
+
+const rateBuckets = new Map<string, {count: number; resetAt: number}>();
+function checkRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
+  const now = Date.now();
+  const existing = rateBuckets.get(key);
+  if (!existing || existing.resetAt <= now) {
+    rateBuckets.set(key, {count: 1, resetAt: now + windowMs});
+    return true;
+  }
+  if (existing.count >= maxRequests) {
+    return false;
+  }
+  existing.count += 1;
+  return true;
 }
 
 const SESSION_COOKIE_NAME = 'ss_session';
@@ -544,6 +833,12 @@ function sanitizeProgress(
       typeof p.starlightBest === 'number' && Number.isFinite(p.starlightBest) && p.starlightBest >= 0
         ? Math.floor(p.starlightBest)
         : existing.starlightBest,
+    themeId:
+      typeof p.themeId === 'string' && VALID_THEME_IDS.has(p.themeId)
+        ? p.themeId
+        : existing.themeId && VALID_THEME_IDS.has(existing.themeId)
+        ? existing.themeId
+        : 'midnight-blue',
   };
 }
 
@@ -612,6 +907,8 @@ interface ConnectedChatClient {
   ownedPasses: string[];
   tags: string[];
   roomId: string | null;
+  inVoice: boolean;
+  voiceMuted: boolean;
 }
 
 function safeAdminPlayerSummary(acc: AccountRecord) {
@@ -835,6 +1132,59 @@ async function startServer() {
     client.tags = getEffectiveTags(acc);
   };
 
+  const broadcastVoicePeers = (roomId: string) => {
+    const voicePeers: Array<{
+      clientId: string;
+      username: string;
+      role: 'owner' | 'player';
+      avatarId: string;
+      tags: string[];
+      muted: boolean;
+    }> = [];
+    for (const c of chatClients) {
+      if (c.roomId !== roomId || !c.inVoice) continue;
+      voicePeers.push({
+        clientId: c.clientId,
+        username: c.username,
+        role: c.role,
+        avatarId: c.avatarId,
+        tags: c.tags,
+        muted: c.voiceMuted,
+      });
+    }
+    const packet = {
+      type: 'voice:peers',
+      roomId,
+      peers: voicePeers,
+    };
+    for (const c of chatClients) {
+      if (c.roomId === roomId) {
+        sendWsJson(c.ws, packet);
+      }
+    }
+  };
+
+  const leaveVoiceInRoom = (client: ConnectedChatClient) => {
+    if (!client.inVoice || !client.roomId) {
+      client.inVoice = false;
+      client.voiceMuted = false;
+      return;
+    }
+    const roomId = client.roomId;
+    client.inVoice = false;
+    client.voiceMuted = false;
+    for (const c of chatClients) {
+      if (c.roomId === roomId && c.clientId !== client.clientId && c.inVoice) {
+        sendWsJson(c.ws, {
+          type: 'voice:peer-left',
+          roomId,
+          clientId: client.clientId,
+        });
+      }
+    }
+    broadcastVoicePeers(roomId);
+  };
+
   wss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, authAccountId: string | null) => {
     const client: ConnectedChatClient = {
       ws,
@@ -846,9 +1196,12 @@ async function startServer() {
       ownedPasses: [],
       tags: [],
       roomId: null,
+      inVoice: false,
+      voiceMuted: false,
     };
     refreshClientIdentity(client);
     chatClients.add(client);
+    sendWsJson(ws, {type: 'chat:welcome', clientId: client.clientId});
 
     ws.on('message', (raw: RawData) => {
       let data: Record<string, unknown>;
@@ -866,6 +1219,7 @@ async function startServer() {
           refreshClientIdentity(client);
           if (client.roomId) {
             broadcastPresence(client.roomId);
+            if (client.inVoice) broadcastVoicePeers(client.roomId);
           }
         }
         return;
@@ -877,6 +1231,9 @@ async function startServer() {
             ? data.roomId.trim().slice(0, 64)
             : 'lobby';
         const prevRoom = client.roomId;
+        if (prevRoom && prevRoom !== nextRoom && client.inVoice) {
+          leaveVoiceInRoom(client);
+        }
 
         if (client.accountId) {
           refreshClientIdentity(client);
@@ -900,6 +1257,56 @@ async function startServer() {
           messages: roomHistories.get(nextRoom) ?? [],
         });
         broadcastPresence(nextRoom);
+        broadcastVoicePeers(nextRoom);
+        return;
+      }
+
+      if (data.type === 'voice:join') {
+        if (!client.roomId) return;
+        if (client.accountId) refreshClientIdentity(client);
+        client.inVoice = true;
+        client.voiceMuted = Boolean(data.muted);
+        broadcastVoicePeers(client.roomId);
+        for (const c of chatClients) {
+          if (c.roomId === client.roomId && c.clientId !== client.clientId && c.inVoice) {
+            sendWsJson(c.ws, {
+              type: 'voice:peer-joined',
+              roomId: client.roomId,
+              clientId: client.clientId,
+            });
+          }
+        }
+        return;
+      }
+
+      if (data.type === 'voice:leave') {
+        leaveVoiceInRoom(client);
+        return;
+      }
+
+      if (data.type === 'voice:mute') {
+        if (!client.roomId || !client.inVoice) return;
+        client.voiceMuted = Boolean(data.muted);
+        broadcastVoicePeers(client.roomId);
+        return;
+      }
+
+      if (data.type === 'voice:signal') {
+        if (!client.roomId || !client.inVoice) return;
+        const targetClientId =
+          typeof data.targetClientId === 'string' ? data.targetClientId.trim() : '';
+        if (!targetClientId || !data.signal || typeof data.signal !== 'object') return;
+        for (const c of chatClients) {
+          if (c.clientId === targetClientId && c.roomId === client.roomId && c.inVoice) {
+            sendWsJson(c.ws, {
+              type: 'voice:signal',
+              roomId: client.roomId,
+              fromClientId: client.clientId,
+              signal: data.signal,
+            });
+            break;
+          }
+        }
         return;
       }
 
@@ -944,6 +1351,9 @@ async function startServer() {
 
     ws.on('close', () => {
       const leftRoom = client.roomId;
+      if (client.inVoice) {
+        leaveVoiceInRoom(client);
+      }
       chatClients.delete(client);
       if (leftRoom) {
         broadcastPresence(leftRoom);
@@ -972,13 +1382,17 @@ async function startServer() {
     });
   });
 
-  // Public status without leaking owner email
+  // Public status without leaking owner email or secrets
   app.get('/api/auth/status', (_req: Request, res: Response) => {
     const store = readStore();
     const ownerClaimed = store.accounts.some((a) => a.emailLower === OWNER_EMAIL);
+    const mailStatus = getMailProviderStatus();
     res.json({
       ownerClaimed,
       totalAccounts: store.accounts.length,
+      emailResetConfigured: mailStatus.configured,
+      mailProvider: mailStatus.provider,
+      hasCustomFrom: mailStatus.hasCustomFrom,
     });
   });
 
@@ -1002,6 +1416,10 @@ async function startServer() {
     }
     if (!/^[a-zA-Z0-9_ .-]+$/.test(rawUsername)) {
       res.status(400).json({error: 'Username can only contain letters, numbers, spaces, _ or -.'});
+      return;
+    }
+    if (rawEmail && !isValidEmail(rawEmail)) {
+      res.status(400).json({error: 'Please enter a valid email address.'});
       return;
     }
     if (password.length < 6 || password.length > 100) {
@@ -1126,6 +1544,260 @@ async function startServer() {
     res.json({ok: true});
   });
 
+  // Send a secure expiring reset link + 6-digit code to the account's registered email address
+  app.post('/api/auth/forgot-password', async (req: Request, res: Response) => {
+    if (!isSameOriginMutation(req)) {
+      res.status(403).json({error: 'Cross-origin request blocked.'});
+      return;
+    }
+
+    const clientIp = req.ip || 'unknown';
+    if (!checkRateLimit(`forgot:${clientIp}`, 8, 15 * 60 * 1000)) {
+      res.status(429).json({error: 'Too many reset requests. Please wait a few minutes and try again.'});
+      return;
+    }
+
+    const body = req.body as {identifier?: string};
+    const identifier =
+      typeof body.identifier === 'string' ? body.identifier.trim().toLowerCase() : '';
+    if (!identifier) {
+      res.status(400).json({error: 'Enter your account email or username.'});
+      return;
+    }
+
+    if (!isEmailResetConfigured()) {
+      res.status(503).json({
+        error:
+          'Password reset email delivery is not configured on this server yet. Set RESEND_API_KEY + EMAIL_FROM (or GMAIL_USER + GMAIL_APP_PASSWORD, or SMTP_*) in your server environment variables.',
+        emailResetConfigured: false,
+      });
+      return;
+    }
+
+    const genericSuccess = {
+      ok: true,
+      message:
+        'If an account matching that email or username has a recovery email on file, a password reset link and 6-digit code have been sent (valid for 15 minutes).',
+    };
+
+    const store = readStore();
+    const idx = store.accounts.findIndex(
+      (a) => a.usernameLower === identifier || (a.emailLower && a.emailLower === identifier)
+    );
+    if (idx === -1) {
+      res.json(genericSuccess);
+      return;
+    }
+
+    const account = store.accounts[idx];
+    if (!account.emailLower || !isValidEmail(account.emailLower)) {
+      res.json(genericSuccess);
+      return;
+    }
+
+    const now = Date.now();
+    if (account.passwordResetLastSentAt && now - account.passwordResetLastSentAt < 60_000) {
+      res.json(genericSuccess);
+      return;
+    }
+
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const code = crypto.randomInt(100000, 1000000).toString();
+    account.passwordResetTokenHash = hashResetLinkToken(rawToken);
+    account.passwordResetHash = hashResetCode(account.id, code);
+    account.passwordResetExpiresAt = now + RESET_EXPIRATION_MS;
+    account.passwordResetAttempts = 0;
+    account.passwordResetLastSentAt = now;
+    store.accounts[idx] = account;
+    writeStore(store);
+
+    const resetUrl = `${resolvePublicAppUrl(req)}/?reset_token=${encodeURIComponent(rawToken)}`;
+
+    try {
+      await sendPasswordResetEmail(account.emailLower, account.username, code, resetUrl);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('Failed to send password reset email:', msg);
+      delete account.passwordResetTokenHash;
+      delete account.passwordResetHash;
+      delete account.passwordResetExpiresAt;
+      delete account.passwordResetAttempts;
+      store.accounts[idx] = account;
+      writeStore(store);
+      const isResendDomainIssue =
+        msg.toLowerCase().includes('testing emails') ||
+        msg.toLowerCase().includes('verify a domain');
+      res.status(502).json({
+        error: isResendDomainIssue
+          ? 'Resend rejected the sender address: verify a sending domain in Resend and set EMAIL_FROM, or test with your Resend account email.'
+          : 'Failed to send reset email. Please check the server mail credentials and try again.',
+      });
+      return;
+    }
+
+    res.json(genericSuccess);
+  });
+
+  // Check whether an emailed password reset link token is currently valid (never reveals PII)
+  app.post('/api/auth/verify-reset-token', (req: Request, res: Response) => {
+    if (!isSameOriginMutation(req)) {
+      res.status(403).json({error: 'Cross-origin request blocked.'});
+      return;
+    }
+
+    const clientIp = req.ip || 'unknown';
+    if (!checkRateLimit(`verify-reset:${clientIp}`, 20, 15 * 60 * 1000)) {
+      res.status(429).json({valid: false, error: 'Too many verification attempts. Please wait a few minutes.'});
+      return;
+    }
+
+    const body = req.body as {token?: string};
+    const token = typeof body.token === 'string' ? body.token.trim() : '';
+    if (!/^[a-f0-9]{64}$/i.test(token)) {
+      res.status(400).json({valid: false, error: 'This password reset link is invalid or has expired.'});
+      return;
+    }
+
+    const expectedBuf = Buffer.from(hashResetLinkToken(token), 'hex');
+    const store = readStore();
+    const now = Date.now();
+    const matchedAccount = store.accounts.find((a) => {
+      if (!a.passwordResetTokenHash || !a.passwordResetExpiresAt || a.passwordResetExpiresAt <= now) {
+        return false;
+      }
+      if ((a.passwordResetAttempts ?? 0) >= 5) return false;
+      const storedBuf = Buffer.from(a.passwordResetTokenHash, 'hex');
+      return storedBuf.length === expectedBuf.length && crypto.timingSafeEqual(storedBuf, expectedBuf);
+    });
+
+    if (!matchedAccount) {
+      res.status(400).json({valid: false, error: 'This password reset link is invalid or has expired.'});
+      return;
+    }
+
+    res.json({valid: true});
+  });
+
+  // Verify either a secure expiring reset link token OR the 6-digit emailed reset code and set a new password
+  app.post('/api/auth/reset-password', (req: Request, res: Response) => {
+    if (!isSameOriginMutation(req)) {
+      res.status(403).json({error: 'Cross-origin request blocked.'});
+      return;
+    }
+
+    const clientIp = req.ip || 'unknown';
+    if (!checkRateLimit(`reset:${clientIp}`, 12, 15 * 60 * 1000)) {
+      res.status(429).json({error: 'Too many reset attempts. Please wait a few minutes and try again.'});
+      return;
+    }
+
+    const body = req.body as {
+      token?: string;
+      identifier?: string;
+      code?: string;
+      newPassword?: string;
+    };
+    const rawToken = typeof body.token === 'string' ? body.token.trim() : '';
+    const identifier =
+      typeof body.identifier === 'string' ? body.identifier.trim().toLowerCase() : '';
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+
+    if (newPassword.length < 6 || newPassword.length > 100) {
+      res.status(400).json({error: 'New password must be between 6 and 100 characters.'});
+      return;
+    }
+
+    const store = readStore();
+    const now = Date.now();
+    let idx = -1;
+
+    if (rawToken) {
+      if (!/^[a-f0-9]{64}$/i.test(rawToken)) {
+        res.status(400).json({error: 'Invalid or expired password reset link.'});
+        return;
+      }
+      const actualBuf = Buffer.from(hashResetLinkToken(rawToken), 'hex');
+      idx = store.accounts.findIndex((a) => {
+        if (!a.passwordResetTokenHash || !a.passwordResetExpiresAt || a.passwordResetExpiresAt <= now) {
+          return false;
+        }
+        if ((a.passwordResetAttempts ?? 0) >= 5) return false;
+        const expectedBuf = Buffer.from(a.passwordResetTokenHash, 'hex');
+        return expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
+      });
+
+      if (idx === -1) {
+        res.status(400).json({error: 'Invalid or expired password reset link.'});
+        return;
+      }
+    } else {
+      if (!identifier || !/^\d{6}$/.test(code)) {
+        res.status(400).json({error: 'Enter your username/email and the 6-digit code from your email.'});
+        return;
+      }
+
+      idx = store.accounts.findIndex(
+        (a) => a.usernameLower === identifier || (a.emailLower && a.emailLower === identifier)
+      );
+      if (idx === -1) {
+        res.status(400).json({error: 'Invalid or expired reset code.'});
+        return;
+      }
+
+      const candidate = store.accounts[idx];
+      if (
+        !candidate.passwordResetHash ||
+        !candidate.passwordResetExpiresAt ||
+        candidate.passwordResetExpiresAt <= now ||
+        (candidate.passwordResetAttempts ?? 0) >= 5
+      ) {
+        res.status(400).json({error: 'Invalid or expired reset code.'});
+        return;
+      }
+
+      const expectedBuf = Buffer.from(candidate.passwordResetHash, 'hex');
+      const actualBuf = Buffer.from(hashResetCode(candidate.id, code), 'hex');
+      const matched =
+        expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
+
+      if (!matched) {
+        const nextAttempts = (candidate.passwordResetAttempts ?? 0) + 1;
+        candidate.passwordResetAttempts = nextAttempts;
+        if (nextAttempts >= 5) {
+          delete candidate.passwordResetTokenHash;
+          delete candidate.passwordResetHash;
+          delete candidate.passwordResetExpiresAt;
+        }
+        store.accounts[idx] = candidate;
+        writeStore(store);
+        res.status(400).json({error: 'Invalid or expired reset code.'});
+        return;
+      }
+    }
+
+    const account = store.accounts[idx];
+    const nextSalt = crypto.randomBytes(16).toString('hex');
+    account.salt = nextSalt;
+    account.passwordHash = hashPassword(newPassword, nextSalt);
+    delete account.passwordResetTokenHash;
+    delete account.passwordResetHash;
+    delete account.passwordResetExpiresAt;
+    delete account.passwordResetAttempts;
+    delete account.passwordResetLastSentAt;
+    account.role = getEffectiveRole(account);
+    store.accounts[idx] = account;
+    writeStore(store);
+
+    const token = signToken(account.id);
+    setSessionCookie(req, res, token);
+    res.json({
+      ok: true,
+      token,
+      account: sanitizeAccountResponse(account),
+    });
+  });
+
   // Fetch authenticated account + saved progress
   app.get('/api/account/me', requireAuth, (req: AuthedRequest, res: Response) => {
     const store = readStore();
@@ -1215,12 +1887,53 @@ async function startServer() {
     const nextSalt = crypto.randomBytes(16).toString('hex');
     account.salt = nextSalt;
     account.passwordHash = hashPassword(newPassword, nextSalt);
+    delete account.passwordResetTokenHash;
+    delete account.passwordResetHash;
+    delete account.passwordResetExpiresAt;
+    delete account.passwordResetAttempts;
+    delete account.passwordResetLastSentAt;
     store.accounts[idx] = account;
     writeStore(store);
 
     const token = signToken(account.id);
     setSessionCookie(req, res, token);
     res.json({ok: true});
+  });
+
+  // Set or update recovery email for non-owner authenticated accounts
+  app.post('/api/account/email', requireAuth, (req: AuthedRequest, res: Response) => {
+    const body = req.body as {email?: string};
+    const nextEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    if (!isValidEmail(nextEmail)) {
+      res.status(400).json({error: 'Please enter a valid email address.'});
+      return;
+    }
+
+    const store = readStore();
+    const idx = store.accounts.findIndex((a) => a.id === req.accountId);
+    if (idx === -1) {
+      res.status(404).json({error: 'Account not found.'});
+      return;
+    }
+
+    const account = store.accounts[idx];
+    if (getEffectiveRole(account) === 'owner' && nextEmail !== OWNER_EMAIL) {
+      res.status(403).json({error: 'Owner account email cannot be changed.'});
+      return;
+    }
+    if (getEffectiveRole(account) !== 'owner' && nextEmail === OWNER_EMAIL) {
+      res.status(403).json({error: 'That email address is reserved.'});
+      return;
+    }
+    if (store.accounts.some((a) => a.id !== account.id && a.emailLower === nextEmail)) {
+      res.status(409).json({error: 'That email address is already linked to another account.'});
+      return;
+    }
+
+    account.emailLower = nextEmail;
+    store.accounts[idx] = account;
+    writeStore(store);
+    res.json({account: sanitizeAccountResponse(account)});
   });
 
   // Purchase a permanent Game Pass using Superbs (server-authoritative price & balance check)
@@ -1507,6 +2220,251 @@ async function startServer() {
 
     res.json({account: sanitizeAccountResponse(current)});
   });
+
+  const resolveOptionalReporter = (req: Request): {id: string | null; username: string} => {
+    const header = req.headers.authorization;
+    const bearerToken =
+      header && header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : null;
+    const cookieToken = getCookie(req, SESSION_COOKIE_NAME);
+    const token = bearerToken || cookieToken;
+    if (token) {
+      const verified = verifyToken(token);
+      if (verified) {
+        const store = readStore();
+        const acc = store.accounts.find((a) => a.id === verified.sub);
+        if (acc) return {id: acc.id, username: acc.username};
+      }
+    }
+    return {id: null, username: 'GuestPlayer'};
+  };
+
+  const VALID_PLAYER_REPORT_REASONS = new Set([
+    'Harassment or Abusive Chat',
+    'Cheating or Exploiting',
+    'Scamming or Spam',
+    'Inappropriate Username or Content',
+    'Impersonation',
+    'Other',
+  ]);
+
+  const VALID_BUG_CATEGORIES = new Set([
+    'Search Bar / Navigation',
+    'Game Gameplay',
+    'Voice Chat / Audio',
+    'Text Chat',
+    'Themes / Settings',
+    'Account / Login',
+    'Other',
+  ]);
+
+  // Report a player (stores safely on server for Owner review)
+  app.post('/api/reports/player', (req: Request, res: Response) => {
+    if (!isSameOriginMutation(req)) {
+      res.status(403).json({error: 'Cross-origin request blocked.'});
+      return;
+    }
+    const clientIp = req.ip || 'unknown';
+    if (!checkRateLimit(`report-player:${clientIp}`, 12, 15 * 60 * 1000)) {
+      res.status(429).json({error: 'Too many reports submitted recently. Please wait a few minutes.'});
+      return;
+    }
+
+    const body = req.body as {
+      targetUsername?: string;
+      targetUserId?: string | null;
+      reason?: string;
+      details?: string;
+      roomId?: string | null;
+    };
+    const targetUsername =
+      typeof body.targetUsername === 'string' ? body.targetUsername.trim().slice(0, 32) : '';
+    const targetUserId =
+      typeof body.targetUserId === 'string' && body.targetUserId.trim()
+        ? body.targetUserId.trim().slice(0, 64)
+        : null;
+    const reason =
+      typeof body.reason === 'string' && VALID_PLAYER_REPORT_REASONS.has(body.reason.trim())
+        ? body.reason.trim()
+        : '';
+    const details = typeof body.details === 'string' ? body.details.trim().slice(0, 600) : '';
+    const roomId =
+      typeof body.roomId === 'string' && body.roomId.trim()
+        ? body.roomId.trim().slice(0, 64)
+        : null;
+
+    if (targetUsername.length < 2) {
+      res.status(400).json({error: 'Enter the username of the player you are reporting.'});
+      return;
+    }
+    if (!reason) {
+      res.status(400).json({error: 'Please select a report reason.'});
+      return;
+    }
+    if (details.length < 5) {
+      res.status(400).json({error: 'Please describe what happened (at least 5 characters).'});
+      return;
+    }
+
+    const reporter = resolveOptionalReporter(req);
+    const reportsStore = readReportsStore();
+    const record: PlayerReportRecord = {
+      id: `rep_p_${crypto.randomBytes(6).toString('hex')}`,
+      type: 'player',
+      targetUsername,
+      targetUserId,
+      reason,
+      details,
+      roomId,
+      reporterId: reporter.id,
+      reporterUsername: reporter.username,
+      status: 'open',
+      createdAt: new Date().toISOString(),
+    };
+    reportsStore.playerReports.unshift(record);
+    reportsStore.playerReports = reportsStore.playerReports.slice(0, 250);
+    writeReportsStore(reportsStore);
+
+    res.status(201).json({ok: true, reportId: record.id});
+  });
+
+  // Report a bug from Home page or anywhere on SuperStudios
+  app.post('/api/reports/bug', (req: Request, res: Response) => {
+    if (!isSameOriginMutation(req)) {
+      res.status(403).json({error: 'Cross-origin request blocked.'});
+      return;
+    }
+    const clientIp = req.ip || 'unknown';
+    if (!checkRateLimit(`report-bug:${clientIp}`, 12, 15 * 60 * 1000)) {
+      res.status(429).json({error: 'Too many bug reports submitted recently. Please wait a few minutes.'});
+      return;
+    }
+
+    const body = req.body as {
+      category?: string;
+      title?: string;
+      description?: string;
+      pageContext?: string | null;
+    };
+    const category =
+      typeof body.category === 'string' && VALID_BUG_CATEGORIES.has(body.category.trim())
+        ? body.category.trim()
+        : '';
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 100) : '';
+    const description =
+      typeof body.description === 'string' ? body.description.trim().slice(0, 1200) : '';
+    const pageContext =
+      typeof body.pageContext === 'string' && body.pageContext.trim()
+        ? body.pageContext.trim().slice(0, 80)
+        : 'Home Page';
+
+    if (!category) {
+      res.status(400).json({error: 'Please select a bug category.'});
+      return;
+    }
+    if (title.length < 3) {
+      res.status(400).json({error: 'Please enter a short bug summary (at least 3 characters).'});
+      return;
+    }
+    if (description.length < 8) {
+      res.status(400).json({error: 'Please describe the bug and how to reproduce it.'});
+      return;
+    }
+
+    const reporter = resolveOptionalReporter(req);
+    const reportsStore = readReportsStore();
+    const record: BugReportRecord = {
+      id: `rep_b_${crypto.randomBytes(6).toString('hex')}`,
+      type: 'bug',
+      category,
+      title,
+      description,
+      pageContext,
+      reporterId: reporter.id,
+      reporterUsername: reporter.username,
+      status: 'open',
+      createdAt: new Date().toISOString(),
+    };
+    reportsStore.bugReports.unshift(record);
+    reportsStore.bugReports = reportsStore.bugReports.slice(0, 250);
+    writeReportsStore(reportsStore);
+
+    res.status(201).json({ok: true, reportId: record.id});
+  });
+
+  // Owner-only: view player and bug reports
+  app.get('/api/admin/reports', requireAuth, requireOwner, (_req: AuthedRequest, res: Response) => {
+    const reportsStore = readReportsStore();
+    res.json({
+      playerReports: reportsStore.playerReports,
+      bugReports: reportsStore.bugReports,
+    });
+  });
+
+  // Owner-only: update a report status
+  app.patch(
+    '/api/admin/reports/:reportId',
+    requireAuth,
+    requireOwner,
+    (req: AuthedRequest, res: Response) => {
+      const reportId = typeof req.params.reportId === 'string' ? req.params.reportId.trim() : '';
+      const statusRaw = (req.body as {status?: string})?.status;
+      const nextStatus =
+        statusRaw === 'open' || statusRaw === 'reviewed' || statusRaw === 'resolved'
+          ? statusRaw
+          : null;
+      if (!reportId || !nextStatus) {
+        res.status(400).json({error: 'Valid report ID and status are required.'});
+        return;
+      }
+      const reportsStore = readReportsStore();
+      let updated = false;
+      for (const r of reportsStore.playerReports) {
+        if (r.id === reportId) {
+          r.status = nextStatus;
+          updated = true;
+        }
+      }
+      for (const r of reportsStore.bugReports) {
+        if (r.id === reportId) {
+          r.status = nextStatus;
+          updated = true;
+        }
+      }
+      if (!updated) {
+        res.status(404).json({error: 'Report not found.'});
+        return;
+      }
+      writeReportsStore(reportsStore);
+      res.json({
+        playerReports: reportsStore.playerReports,
+        bugReports: reportsStore.bugReports,
+      });
+    }
+  );
+
+  // Owner-only: delete a report
+  app.delete(
+    '/api/admin/reports/:reportId',
+    requireAuth,
+    requireOwner,
+    (req: AuthedRequest, res: Response) => {
+      const reportId = typeof req.params.reportId === 'string' ? req.params.reportId.trim() : '';
+      const reportsStore = readReportsStore();
+      const before = reportsStore.playerReports.length + reportsStore.bugReports.length;
+      reportsStore.playerReports = reportsStore.playerReports.filter((r) => r.id !== reportId);
+      reportsStore.bugReports = reportsStore.bugReports.filter((r) => r.id !== reportId);
+      const after = reportsStore.playerReports.length + reportsStore.bugReports.length;
+      if (before === after) {
+        res.status(404).json({error: 'Report not found.'});
+        return;
+      }
+      writeReportsStore(reportsStore);
+      res.json({
+        playerReports: reportsStore.playerReports,
+        bugReports: reportsStore.bugReports,
+      });
+    }
+  );
 
   // Owner-only: list all registered players and their inventories safely
   app.get('/api/admin/players', requireAuth, requireOwner, (_req: AuthedRequest, res: Response) => {

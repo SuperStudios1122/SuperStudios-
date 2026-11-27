@@ -1,10 +1,12 @@
 import {useCallback, useEffect, useState} from 'react';
 import {
   BadgeCheck,
+  Bug,
   CheckCircle2,
   Coins,
   Crown,
   Crosshair,
+  Flag,
   Megaphone,
   RefreshCw,
   ShieldCheck,
@@ -48,6 +50,30 @@ interface CommandLogEntry {
   ok: boolean;
   text: string;
   time: string;
+}
+
+interface AdminPlayerReport {
+  id: string;
+  type: 'player';
+  targetUsername: string;
+  reason: string;
+  details: string;
+  roomId: string | null;
+  reporterUsername: string;
+  status: 'open' | 'reviewed' | 'resolved';
+  createdAt: string;
+}
+
+interface AdminBugReport {
+  id: string;
+  type: 'bug';
+  category: string;
+  title: string;
+  description: string;
+  pageContext: string | null;
+  reporterUsername: string;
+  status: 'open' | 'reviewed' | 'resolved';
+  createdAt: string;
 }
 
 interface AdminPanelModalProps {
@@ -99,6 +125,9 @@ export function AdminPanelModal({
   const [announcementText, setAnnouncementText] = useState('');
   const [commandInput, setCommandInput] = useState('');
   const [logs, setLogs] = useState<CommandLogEntry[]>([]);
+  const [adminTab, setAdminTab] = useState<'commands' | 'reports'>('commands');
+  const [playerReports, setPlayerReports] = useState<AdminPlayerReport[]>([]);
+  const [bugReports, setBugReports] = useState<AdminBugReport[]>([]);
 
   const shopAvatars = AVATAR_CATALOG.filter((a) => !a.ownerOnly);
 
@@ -138,15 +167,36 @@ export function AdminPanelModal({
     }
   }, [appendLog, authToken]);
 
+  const fetchReports = useCallback(async () => {
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch('/api/admin/reports', {
+        credentials: 'include',
+        headers,
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        playerReports?: AdminPlayerReport[];
+        bugReports?: AdminBugReport[];
+      };
+      if (Array.isArray(data.playerReports)) setPlayerReports(data.playerReports);
+      if (Array.isArray(data.bugReports)) setBugReports(data.bugReports);
+    } catch {
+      // Ignore transient errors
+    }
+  }, [authToken]);
+
   useEffect(() => {
     if (!open || profile.role !== 'owner') return;
     fetchPlayers();
+    fetchReports();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [fetchPlayers, onClose, open, profile.role]);
+  }, [fetchPlayers, fetchReports, onClose, open, profile.role]);
 
   if (!open || profile.role !== 'owner') return null;
 
@@ -239,7 +289,10 @@ export function AdminPanelModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={fetchPlayers}
+              onClick={() => {
+                fetchPlayers();
+                fetchReports();
+              }}
               disabled={loadingPlayers}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900/70 hover:border-slate-500 text-xs font-medium text-slate-200 cursor-pointer"
             >
@@ -259,6 +312,235 @@ export function AdminPanelModal({
             </button>
           </div>
         </div>
+
+        {/* Admin Panel Tabs */}
+        <div className="mt-4 flex flex-wrap items-center gap-2 border-b border-slate-800 pb-3">
+          <button
+            type="button"
+            onClick={() => setAdminTab('commands')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              adminTab === 'commands'
+                ? 'bg-amber-500 text-slate-950'
+                : 'border border-slate-800 bg-[#090d1b] text-slate-300 hover:text-white'
+            }`}
+          >
+            Commands &amp; Gifts
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAdminTab('reports');
+              fetchReports();
+            }}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              adminTab === 'reports'
+                ? 'bg-rose-600 text-white'
+                : 'border border-slate-800 bg-[#090d1b] text-slate-300 hover:text-white'
+            }`}
+          >
+            <Flag className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>
+              Reports Inbox (
+              {playerReports.filter((r) => r.status === 'open').length +
+                bugReports.filter((r) => r.status === 'open').length}{' '}
+              open)
+            </span>
+          </button>
+        </div>
+
+        {adminTab === 'reports' ? (
+          <div className="mt-5 space-y-6">
+            {/* Player Reports */}
+            <div className="rounded-xl border border-rose-500/35 bg-[#090d1b] p-4">
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <div className="flex items-center gap-2">
+                  <Flag className="w-4 h-4 text-rose-400" aria-hidden="true" />
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-rose-200">
+                    Player Reports ({playerReports.length})
+                  </h3>
+                </div>
+              </div>
+              {playerReports.length === 0 ? (
+                <p className="text-xs text-slate-400">No player reports submitted yet.</p>
+              ) : (
+                <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
+                  {playerReports.map((rep) => (
+                    <div
+                      key={rep.id}
+                      className="p-3 rounded-lg border border-slate-800 bg-[#0d1224] space-y-1.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-bold text-white">Target: {rep.targetUsername}</span>
+                          <span className="px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-rose-200 text-[11px]">
+                            {rep.reason}
+                          </span>
+                          <span className="text-[11px] text-slate-400">
+                            by {rep.reporterUsername}
+                            {rep.roomId ? ` · room: ${rep.roomId}` : ''}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={rep.status}
+                            aria-label={`Status for report ${rep.id}`}
+                            onChange={async (e) => {
+                              const headers: Record<string, string> = {
+                                'Content-Type': 'application/json',
+                                'X-Requested-With': 'SuperStudios',
+                              };
+                              if (authToken) headers.Authorization = `Bearer ${authToken}`;
+                              const res = await fetch(`/api/admin/reports/${encodeURIComponent(rep.id)}`, {
+                                method: 'PATCH',
+                                credentials: 'include',
+                                headers,
+                                body: JSON.stringify({status: e.target.value}),
+                              });
+                              if (res.ok) {
+                                const data = (await res.json()) as {
+                                  playerReports?: AdminPlayerReport[];
+                                  bugReports?: AdminBugReport[];
+                                };
+                                if (data.playerReports) setPlayerReports(data.playerReports);
+                                if (data.bugReports) setBugReports(data.bugReports);
+                              }
+                            }}
+                            className="px-2 py-1 rounded border border-slate-700 bg-[#090d1b] text-[11px] text-white"
+                          >
+                            <option value="open">Open</option>
+                            <option value="reviewed">Reviewed</option>
+                            <option value="resolved">Resolved</option>
+                          </select>
+                          <button
+                            type="button"
+                            aria-label={`Delete report ${rep.id}`}
+                            onClick={async () => {
+                              const headers: Record<string, string> = {
+                                'X-Requested-With': 'SuperStudios',
+                              };
+                              if (authToken) headers.Authorization = `Bearer ${authToken}`;
+                              const res = await fetch(`/api/admin/reports/${encodeURIComponent(rep.id)}`, {
+                                method: 'DELETE',
+                                credentials: 'include',
+                                headers,
+                              });
+                              if (res.ok) {
+                                const data = (await res.json()) as {
+                                  playerReports?: AdminPlayerReport[];
+                                  bugReports?: AdminBugReport[];
+                                };
+                                if (data.playerReports) setPlayerReports(data.playerReports);
+                                if (data.bugReports) setBugReports(data.bugReports);
+                              }
+                            }}
+                            className="p-1 text-slate-400 hover:text-rose-400 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">{rep.details}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Bug Reports */}
+            <div className="rounded-xl border border-amber-500/35 bg-[#090d1b] p-4">
+              <div className="flex items-center gap-2 mb-3">
+                <Bug className="w-4 h-4 text-amber-300" aria-hidden="true" />
+                <h3 className="text-xs font-bold uppercase tracking-wider text-amber-200">
+                  Bug Reports ({bugReports.length})
+                </h3>
+              </div>
+              {bugReports.length === 0 ? (
+                <p className="text-xs text-slate-400">No bug reports submitted yet.</p>
+              ) : (
+                <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
+                  {bugReports.map((rep) => (
+                    <div
+                      key={rep.id}
+                      className="p-3 rounded-lg border border-slate-800 bg-[#0d1224] space-y-1.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-bold text-white">{rep.title}</span>
+                          <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 text-[11px]">
+                            {rep.category}
+                          </span>
+                          <span className="text-[11px] text-slate-400">
+                            by {rep.reporterUsername}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={rep.status}
+                            aria-label={`Status for bug ${rep.id}`}
+                            onChange={async (e) => {
+                              const headers: Record<string, string> = {
+                                'Content-Type': 'application/json',
+                                'X-Requested-With': 'SuperStudios',
+                              };
+                              if (authToken) headers.Authorization = `Bearer ${authToken}`;
+                              const res = await fetch(`/api/admin/reports/${encodeURIComponent(rep.id)}`, {
+                                method: 'PATCH',
+                                credentials: 'include',
+                                headers,
+                                body: JSON.stringify({status: e.target.value}),
+                              });
+                              if (res.ok) {
+                                const data = (await res.json()) as {
+                                  playerReports?: AdminPlayerReport[];
+                                  bugReports?: AdminBugReport[];
+                                };
+                                if (data.playerReports) setPlayerReports(data.playerReports);
+                                if (data.bugReports) setBugReports(data.bugReports);
+                              }
+                            }}
+                            className="px-2 py-1 rounded border border-slate-700 bg-[#090d1b] text-[11px] text-white"
+                          >
+                            <option value="open">Open</option>
+                            <option value="reviewed">Reviewed</option>
+                            <option value="resolved">Resolved</option>
+                          </select>
+                          <button
+                            type="button"
+                            aria-label={`Delete bug report ${rep.id}`}
+                            onClick={async () => {
+                              const headers: Record<string, string> = {
+                                'X-Requested-With': 'SuperStudios',
+                              };
+                              if (authToken) headers.Authorization = `Bearer ${authToken}`;
+                              const res = await fetch(`/api/admin/reports/${encodeURIComponent(rep.id)}`, {
+                                method: 'DELETE',
+                                credentials: 'include',
+                                headers,
+                              });
+                              if (res.ok) {
+                                const data = (await res.json()) as {
+                                  playerReports?: AdminPlayerReport[];
+                                  bugReports?: AdminBugReport[];
+                                };
+                                if (data.playerReports) setPlayerReports(data.playerReports);
+                                if (data.bugReports) setBugReports(data.bugReports);
+                              }
+                            }}
+                            className="p-1 text-slate-400 hover:text-rose-400 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">{rep.description}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <>
 
         {/* Target Player Picker */}
         <div className="mt-5 rounded-xl border border-slate-800 bg-[#090d1b] p-4">
@@ -770,6 +1052,8 @@ export function AdminPanelModal({
             </div>
           )}
         </div>
+          </>
+        )}
       </div>
     </div>
   );
