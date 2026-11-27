@@ -1,0 +1,6 @@
+{
+  "name": "SuperStudios",
+  "description": "SuperStudios — Independent game studio crafting high-reflex arcade and tactical web games.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
