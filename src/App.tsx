@@ -178,7 +178,6 @@ export default function App() {
   const [friendsInitialQuery, setFriendsInitialQuery] = useState('');
   const [codesOpen, setCodesOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
-  const [initialResetToken, setInitialResetToken] = useState<string | null>(null);
   const [adminOpen, setAdminOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<'themes' | 'chat'>('themes');
@@ -241,24 +240,6 @@ export default function App() {
       }
     } catch {
       // Ignore network errors when offline
-    }
-  }, []);
-
-  // Detect emailed password reset link (?reset_token=...) and clean it from URL bar
-  useEffect(() => {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const token = params.get('reset_token')?.trim();
-      if (token) {
-        params.delete('reset_token');
-        const nextQuery = params.toString();
-        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
-        window.history.replaceState({}, '', nextUrl);
-        setInitialResetToken(token);
-        setAuthOpen(true);
-      }
-    } catch {
-      // Ignore URL parsing issues
     }
   }, []);
 
@@ -1602,8 +1583,6 @@ export default function App() {
         onClose={() => setAuthOpen(false)}
         currentProgress={profile}
         onAuthSuccess={handleAuthSuccess}
-        initialResetToken={initialResetToken}
-        onConsumeResetToken={() => setInitialResetToken(null)}
       />
 
       <CreateExperienceModal
